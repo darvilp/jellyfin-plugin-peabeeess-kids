@@ -1,32 +1,30 @@
 # Peabeeess Kids for Jellyfin
 
-A private native Channel prototype for **Jellyfin Server 12.4.0**. Open **PBS KIDS (fixtures)** under My Media, then **Orbit Workshop → Season 1 → Play**. Each of the two fictional shows has two episodes. The generated video shows a frame counter with a quiet tone. The default build uses generated media. An opt-in streaming trial checks two real episodes separately.
+Private native channel prototype for Jellyfin 12.4.0. The main plugin supports two fixed listings, **Wild Kratts** S1E26 and **Sesame Street** S54E14. These can leave the PBS KIDS catalog. This branch does not import an entire series. It uses public PBS KIDS listings and GraphQL, with no authenticated Media Manager API request. Use it only where authorized.
 
-The [plugin](src/KidsChannel.cs) registers an `IChannel` and supplies Jellyfin series, season and episode items. It resolves a known fixture's HLS playlist through `IRequiresMediaInfoCallback`. The DLL alone lacks the fixture files and origin. Use the harness on a disposable machine.
+## Administrator controls
 
-## Run
+In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. Enable the channel and press **Save and sync** to make it available. A new installation starts disabled. With both series unchecked, playback uses the PBS-supplied HLS stream. Look under **My Media → PBS KIDS** and open a series, season and episode. Set channel visibility in the user's Jellyfin policy.
 
-Use Linux, .NET 10 SDK, Docker, Python 3.10+, FFmpeg with libx264, AAC and drawtext, and DejaVu Sans. From the checkout run
+For offline use, select an eligible series only when authorized to store its episodes. **Save and sync** queues **Scheduled Tasks → Sync offline series**. Individual PBS MP4s are downloaded to the Jellyfin server. Clients still need access to that server. There is no player menu extension. The task also runs at startup and every six hours. Each of the two current entries has a 768 MiB limit. Files live in `peabeeess-kids/offline` under the Jellyfin data directory. Keep this directory on persistent storage outside any scanned library.
+
+A selected local copy takes precedence on source resolution. A copy is ineligible when less than its runtime plus five minutes remains. Sync removes expired or unavailable copies, along with files for deselected shows or a disabled channel. Existing Jellyfin source links may persist for five minutes. Physical cleanup requires a running server and a successful task. An outage can delay learning about a removal. No indefinite archive is provided. See [catalog and usage notes](docs/catalog.md).
+
+## Build and verify
+
+On Linux use the .NET 10 SDK, Docker, Python 3.10+, FFmpeg with libx264, AAC, drawtext and DejaVu Sans. Browser tests also need Python Playwright and Chromium.
 
 ```sh
-dotnet build src -c Release
 dotnet test tests -c Release
-python -u tests/smoke.py
+python tests/check_release.py
+python -u tests/smoke.py --web
+python -u tests/smoke.py --offline
 ```
 
-The smoke test starts fresh containers from `jellyfin/jellyfin:12.4` and `python:3.13-alpine`, checks the server reports 12.4.0 and creates temporary users. It mounts generated fixtures and an equivalent two-episode TV library read-only. The HLS server binds only to loopback inside the shared network namespace. Only Jellyfin is published to a random host port on 127.0.0.1. The script removes its containers and generated media on exit. It takes no existing server URL or login.
+Only `dotnet publish src -c Release` produces the plugin for distribution. The release check inspects a fresh publish for local markers. There is no runtime switch to inject test shows into that assembly. The local project under `tests/Local` is non-publishable. It substitutes its own catalog and loopback origin for network services while compiling the same channel, authorization, sync, storage and settings code. Never install the local assembly on a live server.
 
-- For a browser run, use `python -u tests/smoke.py --web`. This adds headless Chromium checks through the bundled Jellyfin Web client before the API checks. Install Python Playwright and Chromium first.
-- For hands-on testing, use `python -u tests/smoke.py --manual` in a private terminal. It prints the local URL and disposable setup (administrator), viewer and restricted logins. Press Enter to tear down the server. Keep it isolated from live libraries.
+The local smoke scripts use `tests/Local/bin/Release/net10.0/PeabeeessKids.Local.dll` built by the test command. They create disposable accounts, a synthetic origin and a control TV library, publish Jellyfin only on 127.0.0.1, and tear down the containers on exit. Use `--manual` in a private terminal for the generated URL and passwords. Press Enter to stop.
 
-## Offline series test
+For an opt-in network check, run `python -u tests/sample.py` after building the main project. It uses a fresh Jellyfin container and Linux CA bundle. It enables streaming via the dashboard, leaves downloads unchecked, and briefly tests both fixed listings. Availability, images and network responses can change.
 
-Run `python -u tests/smoke.py --offline` with Python Playwright and Chromium for the automated check. For a hands-on run use `--manual`, sign in as **setup**, then open **Dashboard → Plugins → Peabeeess Kids → Settings**. Select a series and press **Save and sync**. Check **Scheduled Tasks → Sync offline fixture series** for completion. Sign back in as **viewer** to play it through the same channel.
-
-Only the two generated shows are eligible. Saving queues a sync, with a daily check for missing files. Unchecking a show removes its copies on the next sync. The MP4s live under the server's data directory in `peabeeess-kids/offline` and survive a server restart. The test deletes the entire disposable instance on exit. This is server storage, so clients still need a connection to Jellyfin. Jellyfin may retain old playback sources for five minutes.
-
-## Optional public streaming trial
-
-`python -u tests/sample.py` starts a separate, loopback-only Jellyfin server with `PEABEEESS_PUBLIC_TRIAL=1`. Run only where authorized. It uses Python Playwright, Chromium and the Linux host's trusted CA bundle. It briefly plays one fixed episode each of Wild Kratts and Sesame Street via PBS KIDS program listings, GraphQL and HLS. It requires network access and no Media Manager credentials. The sample IDs can expire or rotate out. There is no automatic substitution, full import or offline sync for PBS. Transcode segments use temporary memory storage.
-
-Read the [verification results and TV checklist](docs/verification.md) for coverage and limitations. The [Android TV API review](docs/catalog.md) explains the public endpoints, availability checks and limits on retention.
+See [verification results and TV checklist](docs/verification.md) for the limits on artwork, search, Next Up, profile checks and client coverage.

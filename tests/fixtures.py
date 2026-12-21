@@ -1,6 +1,5 @@
 """Make synthetic media for a disposable channel and equivalent ordinary TV library."""
 from pathlib import Path
-import hashlib
 import shutil
 import subprocess
 
@@ -37,5 +36,4 @@ def generate(directory: Path):
                "vod", "-hls_segment_filename", fixtures / f"video{number}-%03d.ts", playlist)
         for episode in [("orbit-moons", "reef-tide"), ("orbit-rings", "reef-kelp")][number - 1]:
             (fixtures / f"peabeeess-{episode}.mp4").hardlink_to(movie)
-            (fixtures / f"peabeeess-{episode}.sha256").write_text(hashlib.sha256(movie.read_bytes()).hexdigest())
             shutil.copyfile(playlist, fixtures / f"peabeeess-{episode}-v1.m3u8")

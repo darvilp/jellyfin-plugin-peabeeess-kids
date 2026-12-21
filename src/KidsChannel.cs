@@ -24,50 +24,13 @@ public sealed class Registration : IPluginServiceRegistrator
 
 public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequiresMediaInfoCallback
 {
-    // The name participates in Jellyfin's item IDs. Keep it and the fixture keys stable.
     public string Name => ChannelName;
-    internal static string ChannelName => PublicTrial.Enabled ? "PBS KIDS (streaming test)" : "PBS KIDS (fixtures)";
-    public string Description => PublicTrial.Enabled ? "Two streaming samples." : "Fictional shows and locally generated test video.";
-    public string DataVersion => "1";
+    internal static string ChannelName => Catalog.ChannelName;
+    public string Description => "Browse available episodes by series and season.";
+    public string DataVersion => "2";
     public string HomePageUrl => string.Empty;
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
-    // The provider is shared. Jellyfin applies channel policy to the normal user views.
-    public bool IsEnabledFor(string userId) => true;
-
-    private const string Root = "/fixtures";
-    private static readonly long Duration = TimeSpan.FromMinutes(6).Ticks;
-
-    private sealed record Video(string MediaId, string Title, int Number, string Type = "fullEpisode");
-
-    private sealed record Show(string Key, string Name, Video[] Listings)
-    {
-        public string Id => "peabeeess-" + Key;
-        public string EpisodeId(Video video) => $"{Id}-{video.MediaId}";
-
-        // A promoted episode can appear in multiple collections. Keep the playback
-        // allowlist and the season view in sync, even if the listing order changes.
-        public IEnumerable<Video> Episodes => Listings
-            .Where(v => v.Type == "fullEpisode")
-            .DistinctBy(v => v.MediaId)
-            .OrderBy(v => v.Number);
-    }
-
-    private static readonly Show[] Shows =
-    [
-        new("orbit", "Orbit Workshop", [
-            new("rings", "Counting Rings", 2),
-            new("moons", "Many Moons", 1),
-            new("moons", "Many Moons (featured)", 1),
-            new("preview", "Sneak Peek", 3, "clip")
-        ]),
-        new("reef", "Reef Rangers", [
-            new("tide", "High Tide", 1),
-            new("kelp", "Kelp Forest", 2)
-        ])
-    ];
-
-    internal static IEnumerable<(string Series, string Id)> FixtureIds =>
-        Shows.SelectMany(show => show.Episodes.Select(episode => (show.Key, show.EpisodeId(episode))));
+    public bool IsEnabledFor(string userId) => Plugin.Enabled;
 
     public InternalChannelFeatures GetChannelFeatures() => new()
     {
@@ -75,149 +38,123 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequ
         ContentTypes = [ChannelMediaContentType.Episode]
     };
 
-    public IEnumerable<ImageType> GetSupportedChannelImages() => [ImageType.Primary];
+    public IEnumerable<ImageType> GetSupportedChannelImages() => Catalog.ChannelImages;
 
     public Task<DynamicImageResponse> GetChannelImage(ImageType type, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        const string path = Root + "/channel.png";
-        return Task.FromResult(type == ImageType.Primary && File.Exists(path)
-            ? new DynamicImageResponse { HasImage = true, Stream = File.OpenRead(path), Format = ImageFormat.Png }
-            : new DynamicImageResponse());
+        return Task.FromResult(Catalog.ChannelImage(type));
     }
 
     public async Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var items = PublicTrial.Enabled
-            ? await TrialItems(query.FolderId, cancellationToken)
-            : Children(query.FolderId).ToList();
-        return new ChannelItemResult { Items = items, TotalRecordCount = items.Count };
-    }
-
-    private static async Task<List<ChannelItemInfo>> TrialItems(string? parent, CancellationToken token)
-    {
         var items = new List<ChannelItemInfo>();
-        foreach (var sample in PublicTrial.Programs)
+        if (Plugin.Enabled)
         {
-            if (string.IsNullOrEmpty(parent))
-                items.Add(new() { Id = sample.SeriesId, Name = sample.Show, Type = ChannelItemType.Folder,
-                    FolderType = ChannelFolderType.Series });
-            else if (parent == sample.SeriesId)
-                items.Add(new() { Id = sample.SeasonId, SeriesName = sample.Show, Name = $"Season {sample.Season}",
-                    Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season, IndexNumber = sample.Season });
-            else if (parent == sample.SeasonId && await PublicTrial.ConfirmEpisode(sample, token) is { } episode)
-                items.Add(new() { Id = sample.EpisodeId, Name = episode.Title, SeriesName = sample.Show,
-                    Type = ChannelItemType.Media, MediaType = ChannelMediaType.Video,
-                    ContentType = ChannelMediaContentType.Episode, ParentIndexNumber = sample.Season,
-                    IndexNumber = sample.Number, RunTimeTicks = TimeSpan.FromSeconds(episode.Seconds).Ticks,
-                    MediaSources = [new MediaSourceInfo { Type = MediaSourceType.Placeholder }] });
-        }
-
-        return items;
-    }
-
-    private static IEnumerable<ChannelItemInfo> Children(string? parent)
-    {
-        foreach (var show in Shows)
-        {
-            var id = show.Id;
-            var seasonId = id + "-s1";
-            var art = $"{Root}/{show.Key}.png";
-
-            if (string.IsNullOrEmpty(parent))
+            foreach (var show in Catalog.Shows)
             {
-                yield return new ChannelItemInfo
+                if (string.IsNullOrEmpty(query.FolderId))
                 {
-                    Id = id, Name = show.Name, Type = ChannelItemType.Folder,
-                    FolderType = ChannelFolderType.Series, ImageUrl = art, OfficialRating = "TV-Y"
-                };
-            }
-            else if (parent == id)
-            {
-                yield return new ChannelItemInfo
-                {
-                    Id = seasonId, Name = "Season 1", SeriesName = show.Name, IndexNumber = 1,
-                    Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season,
-                    ImageUrl = art, OfficialRating = "TV-Y"
-                };
-            }
-            else if (parent == seasonId)
-            {
-                foreach (var episode in show.Episodes)
-                {
-                    yield return new ChannelItemInfo
+                    var info = new ChannelItemInfo
                     {
-                        Id = show.EpisodeId(episode), Name = episode.Title, SeriesName = show.Name,
-                        ParentIndexNumber = 1, IndexNumber = episode.Number, Type = ChannelItemType.Media,
-                        MediaType = ChannelMediaType.Video, ContentType = ChannelMediaContentType.Episode,
-                        RunTimeTicks = Duration, OfficialRating = "TV-Y", ImageUrl = art,
-                        Overview = "Six-minute synthetic playback test.",
-                        // Avoid persisting a short-lived URL in Jellyfin's browse cache.
-                        MediaSources = [new MediaSourceInfo { Type = MediaSourceType.Placeholder }]
+                        Id = show.SeriesId, Name = show.Title, Type = ChannelItemType.Folder,
+                        FolderType = ChannelFolderType.Series, ImageUrl = await Catalog.Poster(show, cancellationToken)
                     };
+                    if (show.Tvdb > 0)
+                        info.ProviderIds["Tvdb"] = show.Tvdb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (show.TvMaze > 0)
+                    {
+                        info.ProviderIds["TvMaze"] = show.TvMaze.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        info.Overview = $"Series artwork via TVmaze · https://www.tvmaze.com/shows/{show.TvMaze}/{show.Slug}";
+                    }
+                    items.Add(info);
+                }
+                else if (query.FolderId == show.SeriesId)
+                {
+                    items.Add(new ChannelItemInfo
+                    {
+                        Id = show.SeasonId, SeriesName = show.Title, Name = $"Season {show.Season}",
+                        Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season,
+                        IndexNumber = show.Season, ImageUrl = await Catalog.Poster(show, cancellationToken)
+                    });
+                }
+                else if (query.FolderId == show.SeasonId)
+                {
+                    foreach (var episode in show.Episodes)
+                    {
+                        var saved = Plugin.Instance?.Saved(show, episode);
+                        var listing = saved?.Listing ?? await Catalog.ConfirmEpisode(show, episode, cancellationToken);
+                        if (listing is null)
+                            continue;
+
+                        items.Add(new ChannelItemInfo
+                        {
+                            Id = episode.Id, Name = listing.Title, SeriesName = show.Title,
+                            Type = ChannelItemType.Media, MediaType = ChannelMediaType.Video,
+                            ContentType = ChannelMediaContentType.Episode, ParentIndexNumber = show.Season,
+                            IndexNumber = episode.Number, RunTimeTicks = listing.Duration,
+                            ImageUrl = listing.Image, Overview = listing.Overview,
+                            MediaSources = [new MediaSourceInfo { Type = MediaSourceType.Placeholder }]
+                        });
+                    }
                 }
             }
         }
+
+        return new ChannelItemResult { Items = items, TotalRecordCount = items.Count };
     }
 
-    public Task<IEnumerable<MediaSourceInfo>> GetChannelItemMediaInfo(string id, CancellationToken cancellationToken)
+    public async Task<IEnumerable<MediaSourceInfo>> GetChannelItemMediaInfo(string id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!PublicTrial.Enabled)
-            return Task.FromResult(Resolve(id));
-
-        return encoder is null
-            ? Task.FromResult<IEnumerable<MediaSourceInfo>>([])
-            : PublicTrial.Resolve(id, encoder, cancellationToken);
-    }
-
-    private static IEnumerable<MediaSourceInfo> Resolve(string id)
-    {
-        var fixture = FixtureIds.FirstOrDefault(item => item.Id == id);
-        if (fixture.Id is null)
-        {
+        if (!Plugin.Enabled)
             return [];
-        }
 
-        if (Plugin.Instance is { } plugin && plugin.Configuration.Selected(fixture.Series))
+        foreach (var show in Catalog.Shows)
         {
-            var path = Path.Combine(plugin.OfflineRoot, id + ".mp4");
-            if (File.Exists(path))
-            {
-                return [new MediaSourceInfo
-                {
-                    Protocol = MediaProtocol.File, Path = path, Container = "mp4", Name = "Offline copy",
-                    Size = new FileInfo(path).Length, RunTimeTicks = Duration, MediaStreams = FixtureStreams()
-                }];
-            }
-        }
+            var episode = show.Episodes.SingleOrDefault(item => item.Id == id);
+            if (episode is null)
+                continue;
 
-        // The disposable origin and Jellyfin share the same read-only fixtures.
-        // Rotate by replacing v1 with v2. Missing both means unavailable.
-        foreach (var variant in new[] { "v2", "v1" })
-        {
-            var playlist = $"{id}-{variant}.m3u8";
-            if (File.Exists($"{Root}/{playlist}"))
+            if (Plugin.Instance?.Saved(show, episode) is { } saved && encoder is not null)
             {
-                return [new MediaSourceInfo
+                var source = new MediaSourceInfo
                 {
-                    Protocol = MediaProtocol.Http, Path = $"http://127.0.0.1:8088/{playlist}",
-                    Name = "Synthetic HLS", Container = "hls", RunTimeTicks = Duration,
-                    IsRemote = true, SupportsDirectPlay = false, SupportsDirectStream = false,
-                    MediaStreams = FixtureStreams()
-                }];
+                    Protocol = MediaProtocol.File, Path = saved.Path, Container = "mp4", Name = "Offline copy",
+                    Size = saved.Size, RunTimeTicks = saved.Listing.Duration
+                };
+                var media = await encoder.GetMediaInfo(new MediaInfoRequest
+                {
+                    MediaType = MediaBrowser.Model.Dlna.DlnaProfileType.Video, MediaSource = source
+                }, cancellationToken);
+                source.MediaStreams = media.MediaStreams.OrderBy(s => s.Index).ToArray();
+                return [source];
             }
+
+            return await Catalog.Resolve(show, episode, encoder, cancellationToken);
         }
 
         return [];
     }
+}
 
-    private static MediaStream[] FixtureStreams() =>
-    [
-        new MediaStream { Index = 0, Type = MediaStreamType.Video, Codec = "h264",
-            Width = 480, Height = 270, AverageFrameRate = 12, PixelFormat = "yuv420p" },
-        new MediaStream { Index = 1, Type = MediaStreamType.Audio, Codec = "aac",
-            Channels = 2, SampleRate = 48000, IsDefault = true }
-    ];
+internal sealed record Show(string Slug, string Title, int Season, Episode[] Episodes, int TvMaze = 0, int Tvdb = 0)
+{
+    public string SeriesId => "peabeeess-" + Slug;
+    public string SeasonId => $"{SeriesId}-s{Season}";
+}
+
+internal sealed record Episode(string MediaId, int Number)
+{
+    public string Id => "peabeeess-" + MediaId;
+}
+
+internal sealed record Listing(string Title, int Seconds, DateTimeOffset Expires,
+    string? Image = null, string? Overview = null, string? Redirect = null, string? Download = null)
+{
+    public long Duration => TimeSpan.FromSeconds(Seconds).Ticks;
+
+    // Jellyfin caches a resolved source for up to five minutes.
+    public bool Available(DateTimeOffset now) => Seconds is > 0 and <= 7200 && Expires > now.AddMinutes(5).AddSeconds(Seconds);
 }

@@ -8,6 +8,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwrig
 
 from smoke import Client, docker, healthy
 from web import open_card
+from offline import CONFIG
 
 
 def watch(browser, base, passwords, show, season, title):
@@ -18,7 +19,19 @@ def watch(browser, base, passwords, show, season, title):
         page.locator("#txtManualName").fill("viewer")
         page.locator("#txtManualPassword").fill(passwords["viewer"])
         page.get_by_role("button", name="Sign In", exact=True).click()
+        images = []
+
+        def loaded(response):
+            if response.ok and "/images/primary" in urlsplit(response.url).path.lower():
+                images.append(response.status)
+
+        page.on("response", loaded)
         open_card(page, "PBS KIDS")
+        page.locator(".card:visible").filter(has_text=show).first.wait_for()
+        page.wait_for_load_state("networkidle")
+        page.wait_for_timeout(1500)
+        print(show, "Web poster responses", len(images))
+        assert len(images) >= 2
         open_card(page, show)
         open_card(page, f"Season {season}")
         try:
@@ -59,7 +72,6 @@ def main():
     dll = Path(__file__).resolve().parents[1] / "src/bin/Release/net10.0/PeabeeessKids.dll"
     assert dll.is_file()
     server = docker("run", "--rm", "-d", "-p", "127.0.0.1::8096", "--tmpfs", "/cache:rw,size=3g",
-                    "-e", "PEABEEESS_PUBLIC_TRIAL=1",
                     "-v", "/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro",
                     "-v", f"{dll}:/config/plugins/Kids/{dll.name}:ro", "jellyfin/jellyfin:12.4")
     try:
@@ -76,11 +88,33 @@ def main():
         admin.login("setup", passwords["setup"])
         viewer = admin.api("/Users/New", {"Name": "viewer", "Password": passwords["viewer"]})
         assert not viewer["Policy"]["IsAdministrator"]
-        channel, = admin.items("/Channels")
-        assert channel["Name"] == "PBS KIDS (streaming test)"
-        assert not any(p["Name"] == "Peabeeess Kids" for p in admin.api("/web/ConfigurationPages"))
+        assert not admin.api(CONFIG)["EnableChannel"]
+        assert not admin.api(CONFIG)["OfflineSeries"]
+        assert any(p["Name"] == "Peabeeess Kids" for p in admin.api("/web/ConfigurationPages"))
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            page.on("console", lambda msg: print(msg.text) if msg.text.startswith("Series configuration") else None)
+            page.goto(base + "/web/")
+            page.locator("#txtManualName").fill("setup")
+            page.locator("#txtManualPassword").fill(passwords["setup"])
+            page.get_by_role("button", name="Sign In", exact=True).click()
+            page.wait_for_url("**/home*")
+            page.goto(base + "/web/#/dashboard/plugins")
+            page.locator('a[href*="/dashboard/plugins/"][href*="Peabeeess"]').first.click()
+            page.locator('a:visible[href*="configurationpage?name="]').filter(has_text="Settings").first.click()
+            form = page.locator("#kidsOffline")
+            form.locator("button:enabled").first.wait_for()
+            assert set(form.locator("#kidsShows span").all_text_contents()) >= {"Wild Kratts", "Sesame Street"}
+            form.get_by_text("Enable the PBS KIDS channel", exact=True).click()
+            assert not form.locator("#kidsShows input:checked").count()
+            form.get_by_role("button", name="Save and sync").click()
+            form.get_by_role("status").filter(has_text="Saved. Check").wait_for()
+            page.close()
+            assert admin.api(CONFIG)["EnableChannel"] and not admin.api(CONFIG)["OfflineSeries"]
+            channel, = admin.items("/Channels")
+            assert channel["Name"] == "PBS KIDS"
+            print("Real series settings saved. Downloads off.")
             failures = []
             for show, season, title in [("Wild Kratts", 1, "Caracal-Minton"),
                                         ("Sesame Street", 54, "Lunar New Year Celebration")]:

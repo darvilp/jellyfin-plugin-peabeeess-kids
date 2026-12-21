@@ -6,6 +6,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Local/**/*.cs" />
+    <ProjectReference Include="Local/PeabeeessKids.Local.csproj" Aliases="local" />
     <ProjectReference Include="../src/PeabeeessKids.csproj" />
     <PackageReference Include="Jellyfin.Controller" Version="[12.4.0]" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />

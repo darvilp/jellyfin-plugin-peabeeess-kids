@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using System.Xml.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -9,114 +9,109 @@ namespace PeabeeessKids;
 
 public sealed class Settings : BasePluginConfiguration
 {
-    public bool KeepOrbit { get; set; }
-    public bool KeepReef { get; set; }
+    public bool EnableChannel { get; set; } = Catalog.EnabledByDefault;
+    public string[] OfflineSeries { get; set; } = [];
 
-    internal bool Selected(string key) => key switch
-    {
-        "orbit" => KeepOrbit,
-        "reef" => KeepReef,
-        _ => false
-    };
+    [XmlIgnore]
+    public Dictionary<string, string> AvailableSeries => Catalog.Shows.ToDictionary(s => s.Slug, s => s.Title);
+
+    internal bool Selected(Show show) => EnableChannel && OfflineSeries?.Contains(show.Slug) == true;
 }
 
 public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
 {
     private readonly ITaskManager _tasks;
     internal static Plugin? Instance { get; private set; }
+    internal static bool Enabled => Instance?.Configuration.EnableChannel ?? Catalog.EnabledByDefault;
+    internal EpisodeStore Store { get; }
 
     public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks) : base(paths, xml)
     {
         _tasks = tasks;
+        Store = new EpisodeStore(Path.Combine(paths.DataPath, "peabeeess-kids", "offline"));
         Instance = this;
     }
 
     public override Guid Id => new("c10c8181-0f53-41c4-b3c6-1e6dc1edb760");
     public override string Name => "Peabeeess Kids";
-    public override string Description => "Private channel experiment with synthetic offline series.";
+    public override string Description => "Browse PBS KIDS episodes and manage time-limited server copies.";
 
-    internal string OfflineRoot => Path.Combine(ApplicationPaths.DataPath, "peabeeess-kids", "offline");
+    internal SavedEpisode? Saved(Show show, Episode episode) =>
+        Configuration.Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow) : null;
 
     public IEnumerable<PluginPageInfo> GetPages()
     {
-        if (!PublicTrial.Enabled)
-            yield return new PluginPageInfo { Name = Name, EmbeddedResourcePath = "PeabeeessKids.settings.html" };
+        yield return new PluginPageInfo { Name = Name, EmbeddedResourcePath = "PeabeeessKids.settings.html" };
     }
 
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         base.UpdateConfiguration(configuration);
-        if (!PublicTrial.Enabled)
-            _tasks.QueueScheduledTask<OfflineTask>();
+        _tasks.QueueScheduledTask<OfflineTask>();
     }
 }
 
 public sealed class OfflineTask : IScheduledTask
 {
     public string Key => "PeabeeessKidsOffline";
-    public string Name => "Sync offline fixture series";
+    public string Name => "Sync offline series";
     public string Category => "Peabeeess Kids";
-    public string Description => "Save selected synthetic episodes to this server. Remove deselected fixture copies.";
-
-    private static readonly HttpClient Origin = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false
-    })
-    {
-        BaseAddress = new Uri("http://127.0.0.1:8088/"), MaxResponseContentBufferSize = 16 * 1024 * 1024,
-        Timeout = TimeSpan.FromSeconds(30)
-    };
+    public string Description => "Save selected MP4s until expiry. Remove expired, unavailable and deselected episodes.";
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
-        [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(24).Ticks }];
+        [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(6).Ticks },
+         new() { Type = TaskTriggerInfoType.StartupTrigger }];
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        if (PublicTrial.Enabled || Plugin.Instance is not { } plugin)
+        if (Plugin.Instance is not { } plugin)
             return;
 
-        var fixtures = KidsChannel.FixtureIds.ToArray();
-        var selection = plugin.Configuration;
-        foreach (var (index, (series, id)) in fixtures.Index())
+        var failures = new List<Exception>();
+        var episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
+        foreach (var (index, (show, episode)) in episodes.Index())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = Path.Combine(plugin.OfflineRoot, id + ".mp4");
-            if (selection.Selected(series))
+            try
             {
-                // Only the test harness supplies checksums for the locally generated MP4s.
-                // Keep existing downloads usable when that origin is gone.
-                if (!File.Exists(path))
-                {
-                    var expected = await File.ReadAllTextAsync($"/fixtures/{id}.sha256", cancellationToken);
-                    var bytes = await Origin.GetByteArrayAsync(id + ".mp4", cancellationToken);
-                    await SaveVerified(path, bytes, expected, cancellationToken);
-                }
+                if (plugin.Saved(show, episode) is null)
+                    plugin.Store.Remove(episode);
+                if (plugin.Configuration.Selected(show))
+                    await Sync(plugin, show, episode, cancellationToken);
             }
-            else if (File.Exists(path))
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is IOException or HttpRequestException or InvalidDataException or OperationCanceledException
+                    or System.Text.Json.JsonException or UnauthorizedAccessException)
             {
-                File.Delete(path);
+                // Do not record media links in the task log. Keep an unexpired copy on a transient outage.
+                failures.Add(new IOException($"Offline sync failed for {show.Title} ({ex.GetType().Name})."));
             }
-
-            progress.Report(100.0 * (index + 1) / fixtures.Length);
+            progress.Report(100.0 * (index + 1) / episodes.Length);
         }
+        if (failures.Count != 0)
+            throw new AggregateException(failures);
     }
 
-    internal static async Task SaveVerified(string path, byte[] bytes, string expected, CancellationToken token)
+    private static async Task Sync(Plugin plugin, Show show, Episode episode, CancellationToken token)
     {
-        if (bytes.Length < 12 || !bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8)
-            || !string.Equals(expected.Trim(), Convert.ToHexString(SHA256.HashData(bytes)), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("The fixture did not match its MP4 checksum.");
+        var listing = await Catalog.ConfirmEpisode(show, episode, token);
+        if (listing?.Download is null || !plugin.Configuration.Selected(show))
+        {
+            plugin.Store.Remove(episode);
+            return;
+        }
+        if (plugin.Saved(show, episode) is { } saved)
+        {
+            if (saved.Listing.Expires <= listing.Expires)
+                return;
+            plugin.Store.Remove(episode);
+        }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + ".partial";
-        try
-        {
-            await File.WriteAllBytesAsync(temporary, bytes, token);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(15));
+        using var response = await Catalog.OpenDownload(listing, timeout.Token);
+        await plugin.Store.Save(episode, listing, response, timeout.Token);
+        if (!plugin.Configuration.Selected(show))
+            plugin.Store.Remove(episode);
     }
 }

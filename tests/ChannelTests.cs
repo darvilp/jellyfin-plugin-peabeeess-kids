@@ -1,7 +1,8 @@
+extern alias local;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Model.Channels;
 using MediaBrowser.Model.Dto;
-using PeabeeessKids;
+using KidsChannel = local::PeabeeessKids.KidsChannel;
 using Xunit;
 
 public class ChannelTests

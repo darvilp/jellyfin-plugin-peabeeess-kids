@@ -26,7 +26,16 @@ internal sealed class ChannelAccess(ILibraryManager library, IUserManager users)
             return;
 
         var claim = context.HttpContext.User.FindFirst("Jellyfin-UserId");
-        if (!Guid.TryParse(claim?.Value, out var userId) || userId == Guid.Empty
+        // Web loads public thumbnails with an ordinary img request. Keep the two
+        // built-in image reads working without exempting lists or media requests.
+        if (Plugin.Enabled && claim is null && route["controller"]?.ToString() == "Image"
+            && route["action"]?.ToString() is "GetItemImage" or "GetItemImageByIndex"
+            && context.HttpContext.Request.Method is "GET" or "HEAD"
+            && context.ActionArguments.TryGetValue("imageType", out var imageType)
+            && imageType is MediaBrowser.Model.Entities.ImageType.Primary)
+            return;
+
+        if (!Plugin.Enabled || !Guid.TryParse(claim?.Value, out var userId) || userId == Guid.Empty
             || users.GetUserById(userId) is not { } user || !item.IsVisibleStandalone(user))
             context.Result = new NotFoundResult();
     }

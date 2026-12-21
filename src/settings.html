@@ -6,21 +6,22 @@
      data-require="emby-button,emby-checkbox">
     <div data-role="content">
         <div class="content-primary">
-            <h1>Offline series</h1>
-            <p>Keep all episodes of these test shows on this Jellyfin server. Only synthetic episodes can be saved.</p>
+            <h1>Peabeeess Kids</h1>
             <form>
                 <label class="checkboxContainer">
-                    <input is="emby-checkbox" type="checkbox" id="keepOrbit" />
-                    <span>Orbit Workshop</span>
+                    <input is="emby-checkbox" type="checkbox" id="enableKids" />
+                    <span>Enable the PBS KIDS channel</span>
                 </label>
-                <label class="checkboxContainer">
-                    <input is="emby-checkbox" type="checkbox" id="keepReef" />
-                    <span>Reef Rangers</span>
-                </label>
-                <p>Saving runs a sync now and Jellyfin checks again daily. Unchecking a series removes its local copies on sync. Existing playback links may last up to five minutes.</p>
+                <h2>Offline series</h2>
+                <p>Select series to download their available episodes to this Jellyfin server. This build covers two series and only the episodes listed by this channel. Clients still need to reach Jellyfin.</p>
+                <div id="kidsShows"></div>
+                <p>Only select content you have permission to save. Copies expire with the listing. Disabling the channel or unchecking a series removes its files on sync.</p>
+                <p>Saving queues a sync. Jellyfin checks again at startup and every six hours. Existing playback links may last up to five minutes.</p>
                 <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save and sync</button>
                 <p role="status" aria-live="polite"></p>
             </form>
+            <p>Series artwork from <a href="https://www.tvmaze.com/" target="_blank" rel="noopener">TVmaze</a>.
+            <a href="https://www.tvmaze.com/api#licensing" target="_blank" rel="noopener">API data under CC BY-SA</a>.</p>
         </div>
     </div>
     <script>
@@ -29,18 +30,35 @@
             const pluginId = 'c10c8181-0f53-41c4-b3c6-1e6dc1edb760';
             const status = page.querySelector('[role=status]');
             const save = page.querySelector('button');
-            const orbit = page.querySelector('#keepOrbit');
-            const reef = page.querySelector('#keepReef');
-
+            const enabled = page.querySelector('#enableKids');
+            const shows = page.querySelector('#kidsShows');
+            const updateChoices = () => shows.querySelectorAll('input').forEach(i => i.disabled = !enabled.checked);
+            enabled.addEventListener('change', updateChoices);
             page.addEventListener('pageshow', async function () {
                 save.disabled = true;
                 try {
                     const options = await ApiClient.getPluginConfiguration(pluginId);
-                    orbit.checked = options.KeepOrbit ?? options.keepOrbit;
-                    reef.checked = options.KeepReef ?? options.keepReef;
+                    enabled.checked = options.EnableChannel ?? options.enableChannel;
+                    const selected = options.OfflineSeries ?? options.offlineSeries ?? [];
+                    shows.replaceChildren();
+                    for (const [slug, title] of Object.entries(options.AvailableSeries ?? options.availableSeries)) {
+                        const label = document.createElement('label');
+                        label.className = 'checkboxContainer';
+                        const input = document.createElement('input');
+                        input.style.cssText = 'width:1.5em;height:1.5em;margin-inline-end:.7em;vertical-align:middle;accent-color:#00a4dc';
+                        input.type = 'checkbox';
+                        input.value = slug;
+                        input.checked = selected.includes(slug);
+                        const text = document.createElement('span');
+                        text.textContent = title;
+                        label.append(input, text);
+                        shows.append(label);
+                    }
+                    updateChoices();
                     save.disabled = false;
                     status.textContent = '';
-                } catch {
+                } catch (error) {
+                    console.error("Series configuration", error.message);
                     status.textContent = 'Could not load the series selection.';
                 }
             });
@@ -49,9 +67,11 @@
                 save.disabled = true;
                 try {
                     await ApiClient.updatePluginConfiguration(pluginId, {
-                        KeepOrbit: orbit.checked, KeepReef: reef.checked
+                        EnableChannel: enabled.checked,
+                        OfflineSeries: enabled.checked ? Array.from(shows.querySelectorAll('input:checked'), i => i.value) : []
                     });
-                    status.textContent = 'Saved. Check Sync offline fixture series under Scheduled Tasks for progress.';
+                    if (!enabled.checked) shows.querySelectorAll('input').forEach(i => i.checked = false);
+                    status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
                 } catch {
                     status.textContent = 'Could not save the selection. Please retry.';
                 } finally {

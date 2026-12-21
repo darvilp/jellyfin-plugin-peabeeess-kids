@@ -251,9 +251,9 @@ def exercise(base, server, directory, web, manual, offline):
 
 def main(web, manual, offline=False):
     root = Path(__file__).resolve().parents[1]
-    dll = root / "src/bin/Release/net10.0/PeabeeessKids.dll"
+    dll = root / "tests/Local/bin/Release/net10.0/PeabeeessKids.Local.dll"
     if not dll.exists():
-        raise SystemExit("Build first with dotnet build src -c Release")
+        raise SystemExit("Build first with dotnet build tests/Local -c Release")
     with tempfile.TemporaryDirectory(dir=root.parent) as work:
         directory = Path(work)
         print("Generating local test media...")
