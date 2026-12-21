@@ -48,19 +48,26 @@ def check_offline(base, server, directory, passwords, channel):
             return (task.get("LastExecutionResult") or {}).get("Status") == "Completed"
 
         wait_until(synced, 30)
-        wait_until(lambda: len(docker("exec", server, "ls", ROOT).splitlines()) == 4, 30)
-        saved = {f"peabeeess-orbit-{name}.{suffix}" for name in ("moons", "rings") for suffix in ("mp4", "json")}
-        assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
+        saved = {f"peabeeess-orbit-{name}{suffix}" for name in ("moons", "rings")
+                 for suffix in (".mp4", ".json", "-poster.png", "-thumb.png")}
+        wait_until(lambda: set(docker("exec", server, "ls", ROOT).splitlines()) == saved, 30)
+        image = (directory / "fixtures/orbit.png").read_bytes()
         catalog = tree(viewer, channel)
         # Only remove generated data in this disposable test. Control TV is independent.
         for media in (directory / "fixtures").iterdir():
             if media.suffix in {".m3u8", ".mp4", ".ts"}:
                 media.unlink()
-        print("Removed the synthetic origin videos and playlists. Restarting...")
+        (directory / "fixtures/orbit.png").unlink()
+        print("Removed the synthetic origin media and selected show's artwork. Restarting...")
         docker("restart", server)
         healthy(base)
         viewer = Client(base).login("viewer", passwords["viewer"])
         assert tree(viewer, channel) == catalog
+        for label in ("Orbit Workshop", "Orbit Workshop S1", "Many Moons", "Counting Rings"):
+            assert viewer.api(f'/Items/{catalog[label]}/Images/Primary') == image, label
+        assert viewer.api('/Items/' + catalog["Orbit Workshop"])["Overview"] == "Explore Orbit Workshop."
+        assert viewer.api('/Items/' + catalog["Many Moons"])["Overview"] == "Six-minute synthetic playback test."
+        print("Saved series, season and episode images and descriptions available after restart.")
         assert not source(viewer, catalog["High Tide"])
         for name in ("Many Moons", "Counting Rings"):
             item = catalog[name]

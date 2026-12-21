@@ -22,8 +22,8 @@ internal static class Catalog
 
     internal static readonly Show[] Shows =
     [
-        new("wild-kratts", "Wild Kratts", 1, [new("2065627471", 26)], TvMaze: 9188, Tvdb: 216851),
-        new("sesame-street", "Sesame Street", 54, [new("3097350011", 14)], TvMaze: 6544, Tvdb: 78419)
+        new("wild-kratts", "Wild Kratts", 1, [new("2065627471", 26)]),
+        new("sesame-street", "Sesame Street", 54, [new("3097350011", 14)])
     ];
 
     private static readonly HttpClient Client = new(new HttpClientHandler
@@ -31,40 +31,66 @@ internal static class Catalog
         AllowAutoRedirect = false, UseCookies = false
     }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
-    internal static async Task<string?> Poster(Show show, CancellationToken token)
+    private static async Task<JsonDocument> ProgramFeed(Show show, CancellationToken token)
+    {
+        var url = $"https://content.services.pbskids.org/v2/kidspbsorg/programs/{show.Slug}/";
+        return JsonDocument.Parse(await Client.GetByteArrayAsync(url, token));
+    }
+
+    internal static async Task<SeriesMetadata?> GetSeries(Show show, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
         try
         {
-            var url = $"https://api.tvmaze.com/shows/{show.TvMaze}";
-            using var data = JsonDocument.Parse(await Client.GetByteArrayAsync(url, timeout.Token));
-            return ReadPoster(data.RootElement, show);
+            using var feed = await ProgramFeed(show, timeout.Token);
+            return ReadSeries(feed.RootElement, show);
         }
         catch (Exception e) when (!token.IsCancellationRequested &&
             e is HttpRequestException or OperationCanceledException or JsonException)
         {
-            return null; // Artwork outages should not hide the series.
+            return null; // Keep the folder browsable during a provider outage.
         }
     }
 
-    internal static string? ReadPoster(JsonElement data, Show show)
+    internal static SeriesMetadata? ReadSeries(JsonElement feed, Show show)
     {
-        if (data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number
-            || !id.TryGetInt32(out var maze) || maze != show.TvMaze
-            || !data.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String
-            || name.GetString() != show.Title
-            || !data.TryGetProperty("externals", out var external) || external.ValueKind != JsonValueKind.Object
-            || !external.TryGetProperty("thetvdb", out var tvdb) || tvdb.ValueKind != JsonValueKind.Number
-            || !tvdb.TryGetInt32(out var number) || number != show.Tvdb
-            || !data.TryGetProperty("image", out var image) || image.ValueKind != JsonValueKind.Object)
+        if (feed.ValueKind != JsonValueKind.Object || !feed.TryGetProperty("object", out var row)
+            || row.ValueKind != JsonValueKind.Object || Text(row, "content_type") != "program"
+            || Text(row, "slug") != show.Slug || Text(row, "title") != show.Title)
             return null;
 
-        var poster = Text(image, "original") ?? Text(image, "medium");
-        return poster is not null && Regex.IsMatch(poster,
-            @"\Ahttps://static[.]tvmaze[.]com/uploads/images/(original_untouched|medium_portrait)/[0-9]+/[0-9]+[.](jpg|png)\z")
-            ? poster : null;
+        return new(Image(row, "poster_2x3", "contentchannels"), Description(row));
+    }
+
+    private static string? Description(JsonElement row)
+    {
+        foreach (var key in new[] { "description", "short_description" })
+        {
+            var text = Text(row, key)?.Trim();
+            if (text is { Length: > 0 and <= 4096 })
+                return text;
+        }
+        return null;
+    }
+
+    private static string? Image(JsonElement row, string field, string folder)
+    {
+        if (!row.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Object)
+            return null;
+        var url = Text(images, field);
+        return AllowedImage(url, folder) ? url : null;
+    }
+
+    private static bool AllowedImage(string? url, string folder) =>
+        url is { Length: <= 1024 } && url.StartsWith($"https://image.pbs.org/{folder}/", StringComparison.Ordinal)
+        && Regex.IsMatch(url, @"\Ahttps://image[.]pbs[.]org/[-a-zA-Z0-9_/]+[.](jpg|png)\z");
+
+    internal static Task<byte[]> ImageBytes(string url, CancellationToken token)
+    {
+        if (!AllowedImage(url, "contentchannels") && !AllowedImage(url, "video-assets"))
+            throw new InvalidDataException("Unexpected PBS image path.");
+        return Client.GetByteArrayAsync(url, token);
     }
 
     private static string? Text(JsonElement row, string key) =>
@@ -96,13 +122,10 @@ internal static class Catalog
                 || !IsRedirect(uri))
                 return null;
 
-            var image = row.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Object
-                ? Text(images, "mezzanine") : null;
-            if (image is not null && !Regex.IsMatch(image, @"\Ahttps://image[.]pbs[.]org/video-assets/[-a-zA-Z0-9_/]+[.](jpg|png)\z"))
-                image = null;
+            var image = Image(row, "mezzanine", "video-assets");
             var mp4 = Text(row, "mp4");
-            var listing = new Listing(title, seconds, expires, image, Text(row, "short_description"), uri,
-                IsRedirect(mp4) ? mp4 : null);
+            var listing = new Listing(title, seconds, expires, image, Description(row), uri,
+                IsRedirect(mp4) ? mp4 : null, ReadSeries(feed, show));
             return listing.Available(now) ? listing : null;
         }
 
@@ -111,8 +134,7 @@ internal static class Catalog
 
     private static async Task<Listing?> GetListing(Show show, Episode episode, CancellationToken token)
     {
-        var url = $"https://content.services.pbskids.org/v2/kidspbsorg/programs/{show.Slug}/";
-        using var json = JsonDocument.Parse(await Client.GetByteArrayAsync(url, token));
+        using var json = await ProgramFeed(show, token);
         return ReadListing(json.RootElement, show, episode, DateTimeOffset.UtcNow);
     }
 

@@ -1,17 +1,18 @@
 """Opt-in network check for two fixed, public PBS episodes. Never run against an existing server."""
 from pathlib import Path
+from time import monotonic
 from secrets import token_urlsafe
 from shutil import which
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
-from smoke import Client, docker, healthy
+from smoke import Client, docker, healthy, wait_until
 from web import open_card
 from offline import CONFIG
 
 
-def watch(browser, base, passwords, show, season, title):
+def watch(browser, base, passwords, viewer, channel, show, season, title):
     page = browser.new_page()
     page.set_default_timeout(45000)
     try:
@@ -23,16 +24,37 @@ def watch(browser, base, passwords, show, season, title):
 
         def loaded(response):
             if response.ok and "/images/primary" in urlsplit(response.url).path.lower():
-                images.append(response.status)
+                images.append(urlsplit(response.url).path.lower())
 
         page.on("response", loaded)
         open_card(page, "PBS KIDS")
         page.locator(".card:visible").filter(has_text=show).first.wait_for()
-        page.wait_for_load_state("networkidle")
-        page.wait_for_timeout(1500)
-        print(show, "Web poster responses", len(images))
-        assert len(images) >= 2
+
+        def poster_loaded(item_id):
+            deadline = monotonic() + 25
+            while not any(item_id.lower() in url for url in images):
+                if monotonic() > deadline:
+                    raise AssertionError(f"No Web poster response for {item_id}")
+                page.wait_for_timeout(200)
+
+        series = viewer.items(parentId=channel)
+        assert len(series) == 2
+        for entry in series:
+            poster_loaded(entry["Id"])
+        sid = next(entry["Id"] for entry in series if entry["Name"] == show)
+        info = viewer.api("/Items/" + sid)
+        overview = info["Overview"]
+        assert overview and "artwork via" not in overview
+        assert not {"tvmaze", "tvdb"}.intersection(key.lower() for key in info.get("ProviderIds", {}))
         open_card(page, show)
+        page.get_by_text(overview[:50], exact=False).first.wait_for()
+        page.locator(".card:visible").filter(has_text=f"Season {season}").first.wait_for()
+        child, = viewer.items(parentId=sid)
+        poster_loaded(child["Id"])
+        poster = viewer.api(f"/Items/{sid}/Images/Primary")
+        assert poster.startswith((b"\xff\xd8", b"\x89PNG"))
+        assert poster == viewer.api(f'/Items/{child["Id"]}/Images/Primary')
+        print(show, "Web PBS overview and matching season poster", len(poster), "bytes")
         open_card(page, f"Season {season}")
         try:
             page.wait_for_function("title => document.body.innerText.includes(title)", arg=title, timeout=8000)
@@ -40,7 +62,11 @@ def watch(browser, base, passwords, show, season, title):
             # The first season request can precede the asynchronous episode metadata update.
             page.reload()
             page.wait_for_function("title => document.body.innerText.includes(title)", arg=title, timeout=12000)
-        print(show, "listed", title)
+        wait_until(lambda: len(viewer.items(parentId=child["Id"])) == 1, 15)
+        episode, = viewer.items(parentId=child["Id"])
+        assert viewer.api('/Items/' + episode["Id"])["Overview"]
+        assert viewer.api(f'/Items/{episode["Id"]}/Images/Primary').startswith((b"\xff\xd8", b"\x89PNG"))
+        print(show, "listed with description and thumbnail", title)
         segments = []
 
         def observe(response):
@@ -115,13 +141,14 @@ def main():
             channel, = admin.items("/Channels")
             assert channel["Name"] == "PBS KIDS"
             print("Real series settings saved. Downloads off.")
+            viewer = Client(base).login("viewer", passwords["viewer"])
             failures = []
             for show, season, title in [("Wild Kratts", 1, "Caracal-Minton"),
                                         ("Sesame Street", 54, "Lunar New Year Celebration")]:
                 try:
-                    watch(browser, base, passwords, show, season, title)
+                    watch(browser, base, passwords, viewer, channel["Id"], show, season, title)
                 except Exception as exc:
-                    print(show, type(exc).__name__, str(exc).splitlines()[0][:150])
+                    print(show, type(exc).__name__, str(exc).partition("\n")[0][:150])
                     failures.append(show)
             browser.close()
             assert not failures, failures

@@ -40,12 +40,17 @@ internal static class Catalog
             ? new() { HasImage = true, Stream = File.OpenRead(Root + "/channel.png"), Format = ImageFormat.Png }
             : new();
 
-    internal static Task<string?> Poster(Show show, CancellationToken token) =>
-        Task.FromResult<string?>($"{Root}/{show.Slug}.png");
+    private static SeriesMetadata Series(Show show) => new($"{Root}/{show.Slug}.png", $"Explore {show.Title}.");
+
+    internal static Task<SeriesMetadata?> GetSeries(Show show, CancellationToken token) =>
+        Task.FromResult<SeriesMetadata?>(Series(show));
+
+    internal static Task<byte[]> ImageBytes(string path, CancellationToken token) =>
+        File.ReadAllBytesAsync(path, token);
 
     internal static Task<Listing?> ConfirmEpisode(Show show, Episode episode, CancellationToken token) =>
         Task.FromResult<Listing?>(new(Rows.First(r => r.Id == episode.MediaId).Title, 360, DateTimeOffset.UtcNow.AddDays(1),
-            $"{Root}/{show.Slug}.png", "Six-minute synthetic playback test.", Download: episode.Id + ".mp4"));
+            $"{Root}/{show.Slug}.png", "Six-minute synthetic playback test.", Download: episode.Id + ".mp4", Series: Series(show)));
 
     private static readonly HttpClient Origin = new(new HttpClientHandler { AllowAutoRedirect = false })
     {

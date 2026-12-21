@@ -24,11 +24,14 @@ public class ChannelTests
         foreach (var show in shows)
         {
             Assert.Equal(ChannelFolderType.Series, show.FolderType);
+            Assert.Empty(show.ProviderIds);
+            Assert.Equal($"Explore {show.Name}.", show.Overview);
             Assert.True(keys.Add(show.Id));
             var season = Assert.Single(await Children(show.Id));
             Assert.True(keys.Add(season.Id));
             Assert.Equal(ChannelFolderType.Season, season.FolderType);
             Assert.Equal(1, season.IndexNumber);
+            Assert.Equal(show.ImageUrl, season.ImageUrl);
             var episodes = await Children(season.Id);
             Assert.Equal([1, 2], episodes.Select(e => e.IndexNumber));
             Assert.Equal(episodes.Select(e => e.Id), (await Children(season.Id)).Select(e => e.Id));

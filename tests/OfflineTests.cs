@@ -73,18 +73,70 @@ public class OfflineTests
         Assert.Equal(accepted, Catalog.AllowedTarget(new Uri(url), ".mp4"));
 
     [Theory]
-    [InlineData(216851, "Wild Kratts", "static.tvmaze.com", true)]
-    [InlineData(78419, "Wild Kratts", "static.tvmaze.com", false)]
-    [InlineData(216851, "Other", "static.tvmaze.com", false)]
-    [InlineData(216851, "Wild Kratts", "example.org", false)]
-    public void ArtworkRequiresMatchedSeries(int tvdb, string title, string host, bool accepted)
+    [InlineData("program", "wild-kratts", "Wild Kratts", true)]
+    [InlineData("program", "sesame-street", "Wild Kratts", false)]
+    [InlineData("program", "wild-kratts", "Other", false)]
+    [InlineData("video", "wild-kratts", "Wild Kratts", false)]
+    public void ProgramMetadataRequiresExactPbsMatch(string type, string slug, string title, bool accepted)
     {
-        var row = JsonSerializer.SerializeToElement(new
+        const string poster = "https://image.pbs.org/contentchannels/865/portrait.jpg";
+        var feed = JsonSerializer.SerializeToElement(new
         {
-            id = 9188, name = title, externals = new { thetvdb = tvdb },
-            image = new { original = $"https://{host}/uploads/images/original_untouched/32/81100.jpg" }
+            @object = new { content_type = type, slug, title, images = new { poster_2x3 = poster },
+                description = " Full description ", short_description = "Short" }
         });
-        Assert.Equal(accepted, Catalog.ReadPoster(row, Catalog.Shows[0]) is not null);
+        var metadata = Catalog.ReadSeries(feed, Catalog.Shows[0]);
+        Assert.Equal(accepted ? new SeriesMetadata(poster, "Full description") : null, metadata);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("http://image.pbs.org/contentchannels/865/demo.jpg")]
+    [InlineData("https://image.pbs.org.other.example/contentchannels/test.png")]
+    [InlineData("https://image.pbs.org/contentchannels/../demo.jpg")]
+    [InlineData("https://image.pbs.org/contentchannels/demo.jpg?token=123")]
+    [InlineData("https://image.pbs.org/video-assets/wrong.png")]
+    public void BadOrMissingPosterPreservesShortDescription(string? poster)
+    {
+        var feed = JsonSerializer.SerializeToElement(new
+        {
+            @object = new { content_type = "program", slug = "wild-kratts", title = "Wild Kratts",
+                images = new { poster_2x3 = poster }, description = " ", short_description = "Summary" }
+        });
+        Assert.Equal(new SeriesMetadata(null, "Summary"), Catalog.ReadSeries(feed, Catalog.Shows[0]));
+    }
+
+    [Fact]
+    public async Task OlderCopyAcquiresDescriptionsWithoutRetainingLinksOrExtendingExpiry()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var expires = now.AddHours(2);
+            var store = new EpisodeStore(temp.FullName);
+            File.WriteAllText(Path.Combine(temp.FullName, Item.Id + ".mp4"), "0000ftyp0000");
+            var path = Path.Combine(temp.FullName, Item.Id + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { Title = "Title", Seconds = 300, Expires = expires, Size = 12 }));
+            var saved = Assert.IsType<SavedEpisode>(store.Get(Item, now));
+            var listing = new Listing("Title", 300, now.AddDays(1), "invalid-image", "Episode overview",
+                "secret-link", "secret-download", new SeriesMetadata("invalid-poster", "Series overview"));
+            await store.RefreshDescriptions(Item, saved, listing, default);
+            await store.CacheArtwork(Item, listing, default);
+            var restored = Assert.IsType<SavedEpisode>(new EpisodeStore(temp.FullName).Get(Item, now));
+            Assert.Equal(expires, restored.Listing.Expires);
+            Assert.Equal("Episode overview", restored.Listing.Overview);
+            Assert.Equal(new SeriesMetadata(null, "Series overview"), restored.Listing.Series);
+            Assert.DoesNotContain("secret", File.ReadAllText(path));
+            Assert.DoesNotContain("invalid", File.ReadAllText(path));
+            Assert.Equal(2, temp.GetFiles().Length);
+            store.Remove(Item);
+            Assert.Empty(temp.GetFiles());
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
     }
 
     [Fact]
@@ -122,7 +174,9 @@ public class OfflineTests
         {
             id = scenario == "wrong-id" ? "other" : Item.MediaId,
             program = new { slug = scenario == "wrong-show" ? "other" : show.Slug },
-            title = "Test", content_type = "video", video_type = scenario == "clip" ? "Clip" : "Episode",
+            title = "Test", description = "Full", short_description = "Short",
+            images = new { mezzanine = "https://image.pbs.org/video-assets/file-name.png" },
+            content_type = "video", video_type = scenario == "clip" ? "Clip" : "Episode",
             is_movie = false, duration = 1500,
             expire_date = scenario == "unknown-expiry" ? (DateTimeOffset?)null : now.AddMinutes(scenario switch { "expired" => -10, "near-expiry" => 10, _ => 60 }),
             drm = scenario == "no-drm-info" ? null : new
@@ -136,6 +190,11 @@ public class OfflineTests
         var data = JsonSerializer.SerializeToElement(new { collections = new { episodes = new { content = new[] { row } } } });
         var listing = Catalog.ReadListing(data, show, Item, now);
         Assert.Equal(available, listing is not null);
+        if (available)
+        {
+            Assert.Equal("Full", listing!.Overview);
+            Assert.Equal("https://image.pbs.org/video-assets/file-name.png", listing.Image);
+        }
         Assert.Equal(available && scenario != "no-download", listing?.Download is not null);
     }
 }

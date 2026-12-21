@@ -1,4 +1,7 @@
 using MediaBrowser.Controller.Channels;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
@@ -22,12 +25,12 @@ public sealed class Registration : IPluginServiceRegistrator
     }
 }
 
-public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequiresMediaInfoCallback
+public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? library = null) : IChannel, IRequiresMediaInfoCallback
 {
     public string Name => ChannelName;
     internal static string ChannelName => Catalog.ChannelName;
     public string Description => "Browse available episodes by series and season.";
-    public string DataVersion => "2";
+    public string DataVersion => $"3-{Plugin.Instance?.Store.Revision}";
     public string HomePageUrl => string.Empty;
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
     public bool IsEnabledFor(string userId) => Plugin.Enabled;
@@ -54,30 +57,21 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequ
         {
             foreach (var show in Catalog.Shows)
             {
-                if (string.IsNullOrEmpty(query.FolderId))
+                if (string.IsNullOrEmpty(query.FolderId) || query.FolderId == show.SeriesId)
                 {
-                    var info = new ChannelItemInfo
-                    {
-                        Id = show.SeriesId, Name = show.Title, Type = ChannelItemType.Folder,
-                        FolderType = ChannelFolderType.Series, ImageUrl = await Catalog.Poster(show, cancellationToken)
-                    };
-                    if (show.Tvdb > 0)
-                        info.ProviderIds["Tvdb"] = show.Tvdb.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    if (show.TvMaze > 0)
-                    {
-                        info.ProviderIds["TvMaze"] = show.TvMaze.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        info.Overview = $"Series artwork via TVmaze · https://www.tvmaze.com/shows/{show.TvMaze}/{show.Slug}";
-                    }
-                    items.Add(info);
-                }
-                else if (query.FolderId == show.SeriesId)
-                {
-                    items.Add(new ChannelItemInfo
-                    {
-                        Id = show.SeasonId, SeriesName = show.Title, Name = $"Season {show.Season}",
-                        Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season,
-                        IndexNumber = show.Season, ImageUrl = await Catalog.Poster(show, cancellationToken)
-                    });
+                    var metadata = Plugin.Instance?.SavedSeries(show) ?? await Catalog.GetSeries(show, cancellationToken);
+                    items.Add(query.FolderId == show.SeriesId
+                        ? new ChannelItemInfo
+                        {
+                            Id = show.SeasonId, SeriesName = show.Title, Name = $"Season {show.Season}",
+                            Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season,
+                            IndexNumber = show.Season, ImageUrl = metadata?.Poster
+                        }
+                        : new ChannelItemInfo
+                        {
+                            Id = show.SeriesId, Name = show.Title, Type = ChannelItemType.Folder,
+                            FolderType = ChannelFolderType.Series, ImageUrl = metadata?.Poster, Overview = metadata?.Overview
+                        });
                 }
                 else if (query.FolderId == show.SeasonId)
                 {
@@ -102,7 +96,64 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequ
             }
         }
 
+        if (library is not null && items.Count > 0)
+            await RefreshStoredMetadata(library, items, cancellationToken);
+
         return new ChannelItemResult { Items = items, TotalRecordCount = items.Count };
+    }
+
+    // Jellyfin 12.4 only copies an overview on creation and fills an empty primary image.
+    // Keep existing IDs (and user data) when upgrading or switching to a saved copy.
+    private static async Task RefreshStoredMetadata(
+        ILibraryManager library, List<ChannelItemInfo> items, CancellationToken token)
+    {
+        var channelId = library.GetNewItemId("Channel " + ChannelName, typeof(Channel));
+        var existing = library.GetItemList(new InternalItemsQuery
+        {
+            ChannelIds = [channelId], GroupByPresentationUniqueKey = false, Recursive = true
+        });
+        foreach (var info in items)
+        {
+            var item = existing.FirstOrDefault(i => i.ChannelId == channelId && i.ExternalId == info.Id);
+            if (item is null || item.IsLocked)
+                continue;
+
+            var legacy = item is Series && item.ProviderIds.ContainsKey("TvMaze")
+                && item.Overview?.StartsWith("Series artwork via ", StringComparison.Ordinal) == true;
+            var changed = false;
+            if (legacy && info.ImageUrl is not null)
+            {
+                var season = existing.OfType<Season>().FirstOrDefault(i =>
+                    i.ChannelId == channelId && i.ParentId == item.Id && !i.IsLocked);
+                if (season is not null)
+                {
+                    season.SetImagePath(ImageType.Primary, info.ImageUrl);
+                    await season.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, token);
+                }
+                item.ProviderIds.Remove("TvMaze");
+                item.ProviderIds.Remove("Tvdb");
+                changed = true;
+            }
+
+            if ((changed || string.IsNullOrEmpty(item.Overview)) && !item.LockedFields.Contains(MetadataField.Overview)
+                && (changed || !string.IsNullOrEmpty(info.Overview)))
+            {
+                item.Overview = info.Overview;
+                changed = true;
+            }
+
+            var current = item.PrimaryImagePath;
+            if (info.ImageUrl is not null && info.ImageUrl != current &&
+                (legacy || Plugin.Instance?.Store.OwnsImage(current) == true ||
+                    (Plugin.Instance?.Store.OwnsImage(info.ImageUrl) == true && !File.Exists(current))))
+            {
+                item.SetImagePath(ImageType.Primary, info.ImageUrl);
+                changed = true;
+            }
+
+            if (changed)
+                await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport | ItemUpdateType.ImageUpdate, token);
+        }
     }
 
     public async Task<IEnumerable<MediaSourceInfo>> GetChannelItemMediaInfo(string id, CancellationToken cancellationToken)
@@ -139,7 +190,7 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequ
     }
 }
 
-internal sealed record Show(string Slug, string Title, int Season, Episode[] Episodes, int TvMaze = 0, int Tvdb = 0)
+internal sealed record Show(string Slug, string Title, int Season, Episode[] Episodes)
 {
     public string SeriesId => "peabeeess-" + Slug;
     public string SeasonId => $"{SeriesId}-s{Season}";
@@ -150,8 +201,11 @@ internal sealed record Episode(string MediaId, int Number)
     public string Id => "peabeeess-" + MediaId;
 }
 
+internal sealed record SeriesMetadata(string? Poster, string? Overview);
+
 internal sealed record Listing(string Title, int Seconds, DateTimeOffset Expires,
-    string? Image = null, string? Overview = null, string? Redirect = null, string? Download = null)
+    string? Image = null, string? Overview = null, string? Redirect = null, string? Download = null,
+    SeriesMetadata? Series = null)
 {
     public long Duration => TimeSpan.FromSeconds(Seconds).Ticks;
 

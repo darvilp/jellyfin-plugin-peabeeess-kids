@@ -6,7 +6,7 @@ The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d
 
 ## Artifact separation
 
-The main project compiles the PBS KIDS catalog, while the non-publishable local project links the same settings, sync, store, profile and channel code to a local catalog. A fresh `dotnet publish src -c Release` passed the UTF-8 and UTF-16 marker scan across the DLL, PDB and dependency manifest. It contained no fixture names or loopback origin. Neither test media nor downloaded artwork is part of the package. Nothing was released or installed on a live server.
+The main project compiles the PBS KIDS catalog, while the non-publishable local project links the same settings, sync, store, profile and channel code to a local catalog. A fresh `dotnet publish src -c Release` passed the UTF-8 and UTF-16 marker scan across the DLL, PDB and dependency manifest. The scan also rejects the old artwork hostnames. It found no fixture names, loopback origin or third-party artwork endpoints. Neither test media nor downloaded artwork is part of the package. Nothing was released or installed on a live server.
 
 ## Local fixture checks
 
@@ -36,12 +36,18 @@ On December 21, 2026, a fresh Jellyfin 12.4.0 instance exposed two episodes thro
 
 | Episode | Public listing | Jellyfin Web playback |
 | --- | --- | --- |
-| Wild Kratts, Caracal-Minton | S1E26, ID `2065627471` | 1280 × 720, 69 frames over 2.22 seconds, 58,498 decoded audio bytes |
-| Sesame Street, Sesame Street’s Lunar New Year Celebration | S54E14, ID `3097350011` | 1280 × 720, 65 frames over 2.10 seconds, 44,523 decoded audio bytes |
+| Wild Kratts, Caracal-Minton | S1E26, ID `2065627471` | 1280 × 720, 85 frames over 2.77 seconds, 65,033 decoded audio bytes |
+| Sesame Street, Sesame Street’s Lunar New Year Celebration | S54E14, ID `3097350011` | 1280 × 720, 68 frames over 2.53 seconds, 55,816 decoded audio bytes |
 
 The feed indicated January 4, 2027 at 00:00 Eastern expiry for these particular listings. Either can leave earlier. The trial retries one page load if the first season view has yet to populate. The first implementation filtered extra tracks and produced incorrect stream maps in Jellyfin 12.4. Preserving the probed order of audio, subtitle and video tracks fixed playback. The repeat run also measured Chromium’s decoded audio byte counter. The online streaming test did not assess audio quality, full episodes, seeks, captions, alternate audio or playback on a TV. Jellyfin’s temporary transcode cache was memory-backed and the container was discarded.
 
-The release build's admin page initially showed the channel disabled and both series unchecked. In the disposable server, enabling the channel through the dashboard left downloads off. The Web client rendered both TVmaze series posters, the matching season posters and PBS episode descriptions and thumbnails. See [matching and provider attribution](catalog.md).
+The release build's admin page initially showed the channel disabled and both series unchecked. In the disposable server, enabling the channel through the dashboard left downloads off. See [PBS artwork and episode matching](catalog.md#artwork-and-episode-matching) for the metadata source.
+
+## PBS artwork and upgrades
+
+The 36 focused tests passed. In the PBS-only build, [the network check](../tests/sample.py) saw successful Web image responses for both series and their seasons. Both PBS posters measured 400 × 600. The viewer received identical JPEG bytes for the series and its season, 35,852 for Wild Kratts and 35,224 for Sesame Street. Web displayed the PBS series descriptions. The viewer API returned a description and thumbnail for both episodes. Both streams played with audio as recorded above.
+
+A separate disposable upgrade check started from the code at `6e29921` with the prior poster lookup replaced by a local PNG to avoid contacting the old provider. The old code populated its generated overviews and provider IDs. The test favorited both shows, replaced only the plugin assembly and restarted Jellyfin. The channel, series and season IDs stayed the same and both favorites survived. Each series had the PBS description, no external provider IDs and the expected PBS JPEG on both the series and season. This check used unlocked items.
 
 ## Offline series check
 
@@ -55,11 +61,11 @@ On December 21, 2026, the main plugin at `3a3eb32` passed a temporary download a
 4. The complete MP4 response served by offline Jellyfin to the viewer matched the pre-restart file by byte count and SHA-256. Inside the offline container, Jellyfin’s bundled FFmpeg decoded all 47,541 video frames and the AAC track through 26:26 with error-stop enabled (`-xerror`). It reached the end without errors.
 5. Clearing the Wild Kratts selection through the plugin settings API deleted both the MP4 and its metadata. The temporary server and its data were then removed.
 
-The scheduled startup sync reported a network failure because PBS was unreachable. The unexpired file stayed available. The test covered server-side storage used over a local connection, without any Android TV or device-local download test. The browser samples and full decode do not measure uninterrupted viewing in real time.
+The scheduled startup sync reported a network failure because PBS was unreachable. The unexpired file stayed available. This earlier full download test predates the PBS artwork change. The new offline artwork check used local media. Neither check covered Android TV or device-local downloads. The browser samples and full decode do not measure uninterrupted viewing in real time.
 
 ### Synthetic regression check
 
-In the independent fixture environment the administrator selected **Orbit Workshop** and clicked **Save and sync**. The viewer could not write plugin settings. The task completed and saved exactly two matching MP4s. After removing all origin MP4s, HLS playlists and segments, a server restart preserved the same item IDs. Both saved episodes returned local video. **High Tide** in the unselected series had no playable source. Web played the saved episode as the viewer. The restricted profile was denied access to the channel listing, PlaybackInfo and saved video stream. Deselecting the show removed both saved files. This tests loss of the origin with the server still available to clients. No PBS episodes were archived.
+In the independent fixture environment the administrator selected **Orbit Workshop** and clicked **Save and sync**. The viewer could not write plugin settings. The task completed and saved exactly two matching MP4s. After removing all origin MP4s, HLS playlists, segments and the selected show’s source artwork, a server restart preserved the same item IDs. The viewer received the original PNG bytes for the series, season and both episodes and retained the series and episode descriptions. Both saved episodes returned local video. **High Tide** in the unselected series had no playable source. Web played the saved episode as the viewer. The restricted profile was denied access to the channel listing, PlaybackInfo and saved video stream. Deselecting the show removed the two videos, two metadata files and four cached images. This tests loss of the origin with the server still available to clients. No PBS episodes were archived.
 
 ## Short Android TV checklist
 

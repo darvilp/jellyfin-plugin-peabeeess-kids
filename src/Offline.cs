@@ -39,6 +39,9 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     internal SavedEpisode? Saved(Show show, Episode episode) =>
         Configuration.Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow) : null;
 
+    internal SeriesMetadata? SavedSeries(Show show) =>
+        show.Episodes.Select(episode => Saved(show, episode)?.Listing.Series).FirstOrDefault(s => s is not null);
+
     public IEnumerable<PluginPageInfo> GetPages()
     {
         yield return new PluginPageInfo { Name = Name, EmbeddedResourcePath = "PeabeeessKids.settings.html" };
@@ -100,17 +103,19 @@ public sealed class OfflineTask : IScheduledTask
             plugin.Store.Remove(episode);
             return;
         }
-        if (plugin.Saved(show, episode) is { } saved)
+        if (plugin.Saved(show, episode) is { } saved && saved.Listing.Expires <= listing.Expires)
         {
-            if (saved.Listing.Expires <= listing.Expires)
-                return;
-            plugin.Store.Remove(episode);
+            await plugin.Store.RefreshDescriptions(episode, saved, listing, token);
         }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromMinutes(15));
-        using var response = await Catalog.OpenDownload(listing, timeout.Token);
-        await plugin.Store.Save(episode, listing, response, timeout.Token);
+        else
+        {
+            plugin.Store.Remove(episode);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(15));
+            using var response = await Catalog.OpenDownload(listing, timeout.Token);
+            await plugin.Store.Save(episode, listing, response, timeout.Token);
+        }
+        await plugin.Store.CacheArtwork(episode, listing, token);
         if (!plugin.Configuration.Selected(show))
             plugin.Store.Remove(episode);
     }
