@@ -4,9 +4,9 @@ The dedicated checkout matched private `main` at `86086a4`. The full .NET SDK wa
 
 The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`), bundled Web 12.4.0, Jellyfin FFmpeg 8.1.3 and host FFmpeg 7.1.5. Chromium 156 ran headless via Python Playwright. A failed TLS check for Jellyfin's optional remote plugin manifest did not prevent loading the local plugin. TLS verification stayed enabled.
 
-## Observations
+## Default fixture checks
 
-The two non-admin accounts both had access to **Control TV**, an ordinary TV library containing the six-minute H.264/AAC MP4s used to generate the channel's HLS. The viewer had only the fixture channel enabled. The restricted account had no channels enabled. An administrator handled setup only.
+The two non-admin accounts both had access to **Control TV**, an ordinary TV library containing the six-minute H.264/AAC MP4s used to generate the channel's HLS. The viewer had only the fixture channel enabled. The restricted account had no channels enabled. An administrator handled setup and the separate offline series selection.
 
 | Check | Server and API | Jellyfin Web |
 | --- | --- | --- |
@@ -16,15 +16,30 @@ The two non-admin accounts both had access to **Control TV**, an ordinary TV lib
 | Favorites and resume | Both sources appeared in favorites. Playback reports at 120 seconds put both in Resume. Marking them played removed both. The channel favorite survived restart. | Only API state was verified for these features. |
 | Next Up | The series-specific query returned Kelp Forest after High Tide. The global query returned the control's second episode and omitted the channel's next episode. | The series page offered Next Up. The global home row showed the control after completion. |
 | Autoplay | Queue construction and episode limits are client decisions. | With default autoplay on, seeking the first episode to six seconds before the end triggered a second PlaybackInfo request and playback of Counting Rings. No cap or end-of-series policy was tested. |
-| Restricted profile | The channel was absent from Channels, UserViews and global search. Standard parent browse returned 401, item lookup and PlaybackInfo returned 404. The channel-specific listing still returned two show names. Both users could fetch the control MP4. | No channel tile or channel search result. Control TV remained visible. |
+| Restricted profile | The channel was absent from Channels, UserViews and global search. Standard parent browse returned 401, item lookup and PlaybackInfo returned 404. The channel-specific listing returned 404 with the plugin’s profile check. Both users could fetch the control MP4. | No channel tile or channel search result. Control TV remained visible. |
 
-**Visibility limitation.** Hiding the tile does not prove metadata isolation. Treat the channel-specific listing result as an unresolved constraint for a family deployment. This prototype adds no parental controls.
+**Profile checks.** During development a restricted test user could receive a channel listing and a saved fixture file even though the tile was hidden and PlaybackInfo was denied. The [channel filter](../src/ChannelAccess.cs) applies Jellyfin’s own visibility check to this plugin’s channel and item routes before the action runs. It requires a user profile for those requests. The shared media source callback has no reliable per-request identity. The filter depends on 12.4’s internal channel key and user claim. Recheck after a server upgrade. The tests cover two profiles and specific client and API requests, with no claim of exhaustive access control coverage.
 
 ## Identity and availability
 
 The channel name and external keys are fixed. Stream addresses live outside the catalog. Jellyfin 12.4 caches folder responses on disk for three hours and callback results in memory for five minutes, as defined in [ChannelManager](https://github.com/jellyfin/jellyfin/blob/v12.4/src/Jellyfin.LiveTv/Channels/ChannelManager.cs). These intervals affect how quickly removals appear. Metadata links can settle asynchronously. A first episode query returned a partial list during testing. The smoke test waits for the expected children.
 
-The harness rotated the playlist for Many Moons and removed the playlist for High Tide. Immediately afterward, PlaybackInfo still advertised both previous URLs. Restarting the same container preserved the tile and all eight child IDs and the favorite. The new Many Moons URL decoded successfully. High Tide remained in the listing and returned zero playback sources. This demonstrates stale positive results. The five-minute interval comes from source inspection. No timed expiry or real PBS URL was tested.
+The harness rotated the playlist for Many Moons and removed the playlist for High Tide. Immediately afterward, PlaybackInfo still advertised both previous URLs. Restarting the same container preserved the tile and all eight child IDs and the favorite. The new Many Moons URL decoded successfully. High Tide remained in the listing and returned zero playback sources. This demonstrates stale positive results. The five-minute interval comes from source inspection. This test changed synthetic URLs only. No timed cache expiry or rotation of a live URL was tested.
+
+## Public streaming check
+
+On December 21, 2026, a fresh Jellyfin 12.4.0 instance exposed two episodes through the native channel. A non-admin viewer used My Media → PBS KIDS (streaming test) → show → season → Play in Web. The browser requested HLS from the local Jellyfin server. Both episodes started without a PBS login or authenticated Media Manager request.
+
+| Episode | Public listing | Jellyfin Web playback |
+| --- | --- | --- |
+| Wild Kratts, Caracal-Minton | S1E26, ID `2065627471` | 1280 × 720, 66 frames over 2.17 seconds, 52,211 decoded audio bytes |
+| Sesame Street, Sesame Street’s Lunar New Year Celebration | S54E14, ID `3097350011` | 1280 × 720, 72 frames over 2.25 seconds, 51,954 decoded audio bytes |
+
+The feed indicated January 4, 2027 at 00:00 Eastern expiry for these particular listings. Either can leave earlier. The trial retries one page load if the first season view has yet to populate. The first implementation filtered extra tracks and produced incorrect stream maps in Jellyfin 12.4. Preserving the probed order of audio, subtitle and video tracks fixed playback. The repeat run also measured Chromium’s decoded audio byte counter. The test did not assess audio quality, full episodes, seeks, captions, alternate audio or playback on a TV. Jellyfin’s temporary transcode cache was memory-backed and the container was discarded.
+
+## Offline series check
+
+In the independent fixture environment the administrator selected **Orbit Workshop** and clicked **Save and sync**. The viewer could not write plugin settings. The task completed and saved exactly two matching MP4s. After removing all origin MP4s, HLS playlists and segments, a server restart preserved the same item IDs. Both saved episodes returned local video. **High Tide** in the unselected series had no playable source. Web played the saved episode as the viewer. The restricted profile was denied access to the channel listing, PlaybackInfo and saved video stream. Deselecting the show removed both saved files. This tests loss of the origin with the server still available to clients. No PBS episodes were archived.
 
 ## Short Android TV checklist
 

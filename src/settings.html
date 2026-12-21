@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head><title>Peabeeess Kids</title></head>
+<body>
+<div id="kidsOffline" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <h1>Offline series</h1>
+            <p>Keep all episodes of these test shows on this Jellyfin server. Only synthetic episodes can be saved.</p>
+            <form>
+                <label class="checkboxContainer">
+                    <input is="emby-checkbox" type="checkbox" id="keepOrbit" />
+                    <span>Orbit Workshop</span>
+                </label>
+                <label class="checkboxContainer">
+                    <input is="emby-checkbox" type="checkbox" id="keepReef" />
+                    <span>Reef Rangers</span>
+                </label>
+                <p>Saving runs a sync now and Jellyfin checks again daily. Unchecking a series removes its local copies on sync. Existing playback links may last up to five minutes.</p>
+                <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save and sync</button>
+                <p role="status" aria-live="polite"></p>
+            </form>
+        </div>
+    </div>
+    <script>
+        (function () {
+            const page = document.getElementById('kidsOffline');
+            const pluginId = 'c10c8181-0f53-41c4-b3c6-1e6dc1edb760';
+            const status = page.querySelector('[role=status]');
+            const save = page.querySelector('button');
+            const orbit = page.querySelector('#keepOrbit');
+            const reef = page.querySelector('#keepReef');
+
+            page.addEventListener('pageshow', async function () {
+                save.disabled = true;
+                try {
+                    const options = await ApiClient.getPluginConfiguration(pluginId);
+                    orbit.checked = options.KeepOrbit ?? options.keepOrbit;
+                    reef.checked = options.KeepReef ?? options.keepReef;
+                    save.disabled = false;
+                    status.textContent = '';
+                } catch {
+                    status.textContent = 'Could not load the series selection.';
+                }
+            });
+            page.querySelector('form').addEventListener('submit', async function (event) {
+                event.preventDefault();
+                save.disabled = true;
+                try {
+                    await ApiClient.updatePluginConfiguration(pluginId, {
+                        KeepOrbit: orbit.checked, KeepReef: reef.checked
+                    });
+                    status.textContent = 'Saved. Check Sync offline fixture series under Scheduled Tasks for progress.';
+                } catch {
+                    status.textContent = 'Could not save the selection. Please retry.';
+                } finally {
+                    save.disabled = false;
+                }
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

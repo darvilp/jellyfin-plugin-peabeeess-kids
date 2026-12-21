@@ -1,7 +1,6 @@
-using MediaBrowser.Common.Configuration;
-using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller;
 using MediaBrowser.Model.Channels;
@@ -9,32 +8,26 @@ using MediaBrowser.Model.Drawing;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
-using MediaBrowser.Model.Plugins;
-using MediaBrowser.Model.Serialization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace PeabeeessKids;
 
-public sealed class Settings : BasePluginConfiguration;
-
-public sealed class Plugin(IApplicationPaths paths, IXmlSerializer xml) : BasePlugin<Settings>(paths, xml)
-{
-    public override Guid Id => new("c10c8181-0f53-41c4-b3c6-1e6dc1edb760");
-    public override string Name => "Peabeeess Kids";
-    public override string Description => "Private channel experiment using synthetic fixtures.";
-}
-
 public sealed class Registration : IPluginServiceRegistrator
 {
-    public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost) =>
+    public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
+    {
         services.AddSingleton<IChannel, KidsChannel>();
+        services.Configure<MvcOptions>(options => options.Filters.Add<ChannelAccess>());
+    }
 }
 
-public sealed class KidsChannel : IChannel, IRequiresMediaInfoCallback
+public sealed class KidsChannel(IMediaEncoder? encoder = null) : IChannel, IRequiresMediaInfoCallback
 {
     // The name participates in Jellyfin's item IDs. Keep it and the fixture keys stable.
-    public string Name => "PBS KIDS (fixtures)";
-    public string Description => "Fictional shows and locally generated test video.";
+    public string Name => ChannelName;
+    internal static string ChannelName => PublicTrial.Enabled ? "PBS KIDS (streaming test)" : "PBS KIDS (fixtures)";
+    public string Description => PublicTrial.Enabled ? "Two streaming samples." : "Fictional shows and locally generated test video.";
     public string DataVersion => "1";
     public string HomePageUrl => string.Empty;
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
@@ -73,6 +66,9 @@ public sealed class KidsChannel : IChannel, IRequiresMediaInfoCallback
         ])
     ];
 
+    internal static IEnumerable<(string Series, string Id)> FixtureIds =>
+        Shows.SelectMany(show => show.Episodes.Select(episode => (show.Key, show.EpisodeId(episode))));
+
     public InternalChannelFeatures GetChannelFeatures() => new()
     {
         MediaTypes = [ChannelMediaType.Video],
@@ -90,11 +86,35 @@ public sealed class KidsChannel : IChannel, IRequiresMediaInfoCallback
             : new DynamicImageResponse());
     }
 
-    public Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
+    public async Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var items = Children(query.FolderId).ToList();
-        return Task.FromResult(new ChannelItemResult { Items = items, TotalRecordCount = items.Count });
+        var items = PublicTrial.Enabled
+            ? await TrialItems(query.FolderId, cancellationToken)
+            : Children(query.FolderId).ToList();
+        return new ChannelItemResult { Items = items, TotalRecordCount = items.Count };
+    }
+
+    private static async Task<List<ChannelItemInfo>> TrialItems(string? parent, CancellationToken token)
+    {
+        var items = new List<ChannelItemInfo>();
+        foreach (var sample in PublicTrial.Programs)
+        {
+            if (string.IsNullOrEmpty(parent))
+                items.Add(new() { Id = sample.SeriesId, Name = sample.Show, Type = ChannelItemType.Folder,
+                    FolderType = ChannelFolderType.Series });
+            else if (parent == sample.SeriesId)
+                items.Add(new() { Id = sample.SeasonId, SeriesName = sample.Show, Name = $"Season {sample.Season}",
+                    Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season, IndexNumber = sample.Season });
+            else if (parent == sample.SeasonId && await PublicTrial.ConfirmEpisode(sample, token) is { } episode)
+                items.Add(new() { Id = sample.EpisodeId, Name = episode.Title, SeriesName = sample.Show,
+                    Type = ChannelItemType.Media, MediaType = ChannelMediaType.Video,
+                    ContentType = ChannelMediaContentType.Episode, ParentIndexNumber = sample.Season,
+                    IndexNumber = sample.Number, RunTimeTicks = TimeSpan.FromSeconds(episode.Seconds).Ticks,
+                    MediaSources = [new MediaSourceInfo { Type = MediaSourceType.Placeholder }] });
+        }
+
+        return items;
     }
 
     private static IEnumerable<ChannelItemInfo> Children(string? parent)
@@ -144,14 +164,33 @@ public sealed class KidsChannel : IChannel, IRequiresMediaInfoCallback
     public Task<IEnumerable<MediaSourceInfo>> GetChannelItemMediaInfo(string id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Resolve(id));
+        if (!PublicTrial.Enabled)
+            return Task.FromResult(Resolve(id));
+
+        return encoder is null
+            ? Task.FromResult<IEnumerable<MediaSourceInfo>>([])
+            : PublicTrial.Resolve(id, encoder, cancellationToken);
     }
 
     private static IEnumerable<MediaSourceInfo> Resolve(string id)
     {
-        if (!Shows.Any(s => s.Episodes.Any(e => id == s.EpisodeId(e))))
+        var fixture = FixtureIds.FirstOrDefault(item => item.Id == id);
+        if (fixture.Id is null)
         {
             return [];
+        }
+
+        if (Plugin.Instance is { } plugin && plugin.Configuration.Selected(fixture.Series))
+        {
+            var path = Path.Combine(plugin.OfflineRoot, id + ".mp4");
+            if (File.Exists(path))
+            {
+                return [new MediaSourceInfo
+                {
+                    Protocol = MediaProtocol.File, Path = path, Container = "mp4", Name = "Offline copy",
+                    Size = new FileInfo(path).Length, RunTimeTicks = Duration, MediaStreams = FixtureStreams()
+                }];
+            }
         }
 
         // The disposable origin and Jellyfin share the same read-only fixtures.
@@ -166,17 +205,19 @@ public sealed class KidsChannel : IChannel, IRequiresMediaInfoCallback
                     Protocol = MediaProtocol.Http, Path = $"http://127.0.0.1:8088/{playlist}",
                     Name = "Synthetic HLS", Container = "hls", RunTimeTicks = Duration,
                     IsRemote = true, SupportsDirectPlay = false, SupportsDirectStream = false,
-                    MediaStreams =
-                    [
-                        new MediaStream { Index = 0, Type = MediaStreamType.Video, Codec = "h264",
-                            Width = 480, Height = 270, AverageFrameRate = 12, PixelFormat = "yuv420p" },
-                        new MediaStream { Index = 1, Type = MediaStreamType.Audio, Codec = "aac",
-                            Channels = 2, SampleRate = 48000, IsDefault = true }
-                    ]
+                    MediaStreams = FixtureStreams()
                 }];
             }
         }
 
         return [];
     }
+
+    private static MediaStream[] FixtureStreams() =>
+    [
+        new MediaStream { Index = 0, Type = MediaStreamType.Video, Codec = "h264",
+            Width = 480, Height = 270, AverageFrameRate = 12, PixelFormat = "yuv420p" },
+        new MediaStream { Index = 1, Type = MediaStreamType.Audio, Codec = "aac",
+            Channels = 2, SampleRate = 48000, IsDefault = true }
+    ];
 }

@@ -138,8 +138,8 @@ def visibility(viewer, restricted, channel, catalog, control):
           require_denied(restricted, "/Items", parentId=channel),
           require_denied(restricted, "/Items/" + episode),
           require_denied(restricted, f"/Items/{episode}/PlaybackInfo", {}))
-    print("Restricted channel-specific listing returned",
-          len(restricted.items(f"/Channels/{channel}/Items")), "show(s)")
+    print("Restricted channel-specific listing response:",
+          require_denied(restricted, f"/Channels/{channel}/Items"))
     for user in (viewer, restricted):
         assert user.api(f"/Items/{control}/PlaybackInfo", {})["MediaSources"]
         assert user.api(f"/Videos/{control}/stream", static="true")[4:8] == b"ftyp"
@@ -193,7 +193,7 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
 
 
-def exercise(base, server, directory, web, manual):
+def exercise(base, server, directory, web, manual, offline):
     healthy(base)
     passwords = {name: secrets.token_urlsafe(18) for name in ("setup", "viewer", "restricted")}
     channel = setup(base, passwords)
@@ -213,9 +213,13 @@ def exercise(base, server, directory, web, manual):
     control = controls()
     if manual:
         print("Open", base + "/web/")
-        for name in ("viewer", "restricted"):
+        for name in ("setup", "viewer", "restricted"):
             print(name, passwords[name])
         input("Press Enter to stop and remove this disposable server. ")
+        return
+    if offline:
+        from offline import check_offline
+        check_offline(base, server, directory, passwords, channel)
         return
     if web:
         from web import check_web
@@ -245,7 +249,7 @@ def exercise(base, server, directory, web, manual):
     print("Restart preserved IDs and favorite. Missing episode still listed, no playable source.")
 
 
-def main(web, manual):
+def main(web, manual, offline=False):
     root = Path(__file__).resolve().parents[1]
     dll = root / "src/bin/Release/net10.0/PeabeeessKids.dll"
     if not dll.exists():
@@ -266,7 +270,7 @@ def main(web, manual):
                             "-v", assets, "-v", f"{directory}/tv:/tv:ro",
                             "-v", f"{dll}:/config/plugins/Kids/{dll.name}:ro", "jellyfin/jellyfin:12.4")
             try:
-                exercise("http://" + address, server, directory, web, manual)
+                exercise("http://" + address, server, directory, web, manual, offline)
             finally:
                 docker("stop", server)
         finally:
@@ -278,5 +282,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--web", action="store_true", help="Also exercise Jellyfin Web in headless Chromium")
+    mode.add_argument("--offline", action="store_true", help="Test saving a fixture series and playing it offline")
     mode.add_argument("--manual", action="store_true", help="Wait for manual testing on loopback")
     main(**vars(parser.parse_args()))
