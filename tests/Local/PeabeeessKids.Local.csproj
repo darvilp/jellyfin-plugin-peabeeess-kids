@@ -8,7 +8,7 @@
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/KidsChannel.cs;../../src/ChannelAccess.cs;../../src/EpisodeStore.cs;../../src/Offline.cs" />
+    <Compile Include="../../src/KidsChannel.cs;../../src/ChannelAccess.cs;../../src/EpisodeStore.cs;../../src/Offline.cs;../../src/OfflineStorage.cs" />
     <EmbeddedResource Include="../../src/settings.html" LogicalName="PeabeeessKids.settings.html" />
     <PackageReference Include="Jellyfin.Controller" Version="[12.4.0]" ExcludeAssets="runtime" />
   </ItemGroup>

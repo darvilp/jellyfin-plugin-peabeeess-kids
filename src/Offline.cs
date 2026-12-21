@@ -1,9 +1,11 @@
+using System.Text.Json.Serialization;
 using System.Xml.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace PeabeeessKids;
 
@@ -11,6 +13,20 @@ public sealed class Settings : BasePluginConfiguration
 {
     public bool EnableChannel { get; set; } = Catalog.EnabledByDefault;
     public string[] OfflineSeries { get; set; } = [];
+    public string OfflineFolder { get; set; } = string.Empty;
+
+    // Only the server can supply the source of a pending move. Keep it in Jellyfin's XML
+    // so a restart before the scheduled task runs does not strand existing downloads.
+    [JsonIgnore]
+    public string? MoveFrom { get; set; }
+
+    [XmlIgnore]
+    public string DefaultOfflineFolder => Plugin.Instance?.DefaultFolder ?? string.Empty;
+
+    [XmlIgnore]
+    public string ActiveOfflineFolder => MoveFrom ?? Destination;
+
+    internal string Destination => string.IsNullOrEmpty(OfflineFolder) ? DefaultOfflineFolder : OfflineFolder;
 
     [XmlIgnore]
     public Dictionary<string, string> AvailableSeries => Catalog.Shows.ToDictionary(s => s.Slug, s => s.Title);
@@ -23,12 +39,24 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     private readonly ITaskManager _tasks;
     internal static Plugin? Instance { get; private set; }
     internal static bool Enabled => Instance?.Configuration.EnableChannel ?? Catalog.EnabledByDefault;
-    internal EpisodeStore Store { get; }
+    private readonly IMemoryCache _cache;
+    private readonly Lock _folderLock = new();
+    private bool _moving;
+    internal string DefaultFolder { get; }
+    internal EpisodeStore Store
+    {
+        get
+        {
+            var root = Configuration.ActiveOfflineFolder;
+            return new EpisodeStore(root, !OfflineStorage.Same(root, DefaultFolder));
+        }
+    }
 
-    public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks) : base(paths, xml)
+    public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks, IMemoryCache cache) : base(paths, xml)
     {
         _tasks = tasks;
-        Store = new EpisodeStore(Path.Combine(paths.DataPath, "peabeeess-kids", "offline"));
+        _cache = cache;
+        DefaultFolder = Path.Combine(paths.DataPath, "peabeeess-kids", "offline");
         Instance = this;
     }
 
@@ -49,8 +77,74 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
 
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
-        base.UpdateConfiguration(configuration);
+        var next = (Settings)configuration;
+        lock (_folderLock)
+        {
+            var current = Configuration;
+            var destination = OfflineStorage.Normalize(next.OfflineFolder, DefaultFolder);
+            if (!OfflineStorage.Same(destination, current.Destination))
+            {
+                if (_moving)
+                    throw new ArgumentException("Wait for the current folder move to finish.");
+                if (!OfflineStorage.Same(destination, current.ActiveOfflineFolder))
+                    OfflineStorage.Prepare(destination, OfflineStorage.Same(destination, DefaultFolder));
+            }
+            next.OfflineFolder = OfflineStorage.Same(destination, DefaultFolder) ? string.Empty : destination;
+            next.MoveFrom = OfflineStorage.Same(destination, current.ActiveOfflineFolder)
+                ? null : current.ActiveOfflineFolder;
+            try
+            {
+                base.UpdateConfiguration(next);
+            }
+            catch
+            {
+                Configuration = current;
+                throw;
+            }
+        }
         _tasks.QueueScheduledTask<OfflineTask>();
+    }
+
+    internal async Task ApplyFolderAsync(Episode[] episodes, CancellationToken token)
+    {
+        Settings settings;
+        lock (_folderLock)
+        {
+            settings = Configuration;
+            if (!Store.Accessible)
+                throw new IOException("Reconnect the original offline storage volume and retry sync.");
+            if (settings.MoveFrom is null)
+                return;
+            if (!string.IsNullOrEmpty(settings.OfflineFolder) && !OfflineStorage.IsMounted(settings.Destination))
+                throw new IOException("Reconnect the destination volume and retry sync.");
+            _moving = true;
+        }
+
+        try
+        {
+            await OfflineStorage.MoveAsync(settings.MoveFrom, settings.Destination, episodes, () =>
+            {
+                lock (_folderLock)
+                {
+                    var updated = new Settings
+                    {
+                        OfflineFolder = Configuration.OfflineFolder,
+                        EnableChannel = Configuration.EnableChannel,
+                        OfflineSeries = Configuration.OfflineSeries
+                    };
+                    SaveConfiguration(updated);
+                    Configuration = updated;
+                    // ChannelManager 12.4 caches file paths by external episode ID for five minutes.
+                    foreach (var episode in episodes)
+                        _cache.Remove(episode.Id);
+                }
+            }, token);
+        }
+        finally
+        {
+            lock (_folderLock)
+                _moving = false;
+        }
     }
 }
 
@@ -72,6 +166,16 @@ public sealed class OfflineTask : IScheduledTask
 
         var failures = new List<Exception>();
         var episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
+        // Expiration and deselection still apply if the destination cannot accept a move.
+        if (plugin.Configuration.MoveFrom is not null)
+        {
+            foreach (var (show, episode) in episodes)
+            {
+                if (plugin.Saved(show, episode) is null)
+                    plugin.Store.Remove(episode);
+            }
+        }
+        await plugin.ApplyFolderAsync(episodes.Select(e => e.Episode).ToArray(), cancellationToken);
         foreach (var (index, (show, episode)) in episodes.Index())
         {
             cancellationToken.ThrowIfCancellationRequested();

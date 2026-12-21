@@ -8,9 +8,21 @@ All catalog metadata and artwork come from PBS KIDS. The channel uses PBS series
 
 In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. Enable the channel and press **Save and sync** to make it available. A new installation starts disabled. With both series unchecked, playback uses the PBS-supplied HLS stream. Look under **My Media → PBS KIDS** and open a series, season and episode. Set channel visibility in the user's Jellyfin policy.
 
-For offline use, select an eligible series only when authorized to store its episodes. **Save and sync** queues **Scheduled Tasks → Sync offline series**. The server saves the selected MP4s and their descriptions, and tries to save each poster and episode thumbnail for offline browsing. Clients still need access to that server. There is no player menu extension. The task also runs at startup and every six hours. Each of the two current entries has a 768 MiB limit. Files live in `peabeeess-kids/offline` under the Jellyfin data directory. Keep this directory on persistent storage outside any scanned library.
+For offline use, select an eligible series only when authorized to store its episodes. **Save and sync** queues **Scheduled Tasks → Sync offline series**. The server saves the selected MP4s and their descriptions, and tries to save each poster and episode thumbnail for offline browsing. Clients still need access to that server. There is no player menu extension. The task also runs at startup and every six hours. Each of the two current entries has a 768 MiB limit.
 
 A selected local copy takes precedence on source resolution. A copy is ineligible when less than its runtime plus five minutes remains. Sync removes expired or unavailable copies, along with files for deselected shows or a disabled channel. Existing Jellyfin source links may persist for five minutes. Physical cleanup requires a running server and a successful task. An outage can delay learning about a removal. No indefinite archive is provided. See [catalog and usage notes](docs/catalog.md).
+
+### Download folder
+
+In **Settings → Offline downloads**, choose **Browse** or enter an absolute path on the server. Use a dedicated, writable location outside any scanned Jellyfin library. A blank field uses `peabeeess-kids/offline` under the Jellyfin data directory, preserving the original location on upgrade. The page shows the active folder.
+
+For Docker, mount persistent storage read-write into Jellyfin. For example, if the host directory `/srv/jellyfin-downloads` is mounted at `/downloads`, enter `/downloads/PBS KIDS`. The plugin can create the final directory if its parent exists. New targets must have no conflicting `peabeeess-*` entries. Relative paths, filesystem roots, URLs and symbolic links as the destination are rejected.
+
+The plugin creates a hidden, empty `.peabeeess-kids-storage` file in each custom folder. Leave it in place. If a mount disappears and leaves an empty directory, sync stops when it cannot find that file. Reconnect the volume and run **Sync offline series** again.
+
+**Save and sync** schedules the move. Keep both locations mounted with enough free space for a second copy until it finishes. The task copies recognized MP4s, metadata, posters and thumbnails, switches to the new folder, then removes the originals. It preserves episode IDs and expiration dates. Change folders between playbacks, since a player may still hold the old path. Reload Settings after **Scheduled Tasks → Sync offline series** finishes to confirm the active folder. Clearing the field and saving moves the files back to the default.
+
+If copying fails, the original folder stays active. Fix the destination and retry the task, or choose the active folder again to cancel a pending move. Check both folders after an abrupt shutdown or a failure deleting originals. The task does not overwrite conflicting files or remove unrelated files.
 
 ## Build and verify
 

@@ -45,11 +45,17 @@ The release build's admin page initially showed the channel disabled and both se
 
 ## PBS artwork and upgrades
 
-The 36 focused tests passed. In the PBS-only build, [the network check](../tests/sample.py) saw successful Web image responses for both series and their seasons. Both PBS posters measured 400 × 600. The viewer received identical JPEG bytes for the series and its season, 35,852 for Wild Kratts and 35,224 for Sesame Street. Web displayed the PBS series descriptions. The viewer API returned a description and thumbnail for both episodes. Both streams played with audio as recorded above.
+In the PBS-only build, [the network check](../tests/sample.py) saw successful Web image responses for both series and their seasons. Both PBS posters measured 400 × 600. The viewer received identical JPEG bytes for the series and its season, 35,852 for Wild Kratts and 35,224 for Sesame Street. Web displayed the PBS series descriptions. The viewer API returned a description and thumbnail for both episodes. Both streams played with audio as recorded above.
 
 A separate disposable upgrade check started from the code at `6e29921` with the prior poster lookup replaced by a local PNG to avoid contacting the old provider. The old code populated its generated overviews and provider IDs. The test favorited both shows, replaced only the plugin assembly and restarted Jellyfin. The channel, series and season IDs stayed the same and both favorites survived. Each series had the PBS description, no external provider IDs and the expected PBS JPEG on both the series and season. This check used unlocked items.
 
 ## Offline series check
+
+### Configurable download folder
+
+All 43 focused tests passed. The [storage tests](../tests/StorageTests.cs) cover upgrading existing settings, validating paths, detecting a disconnected volume, preserving expiry and leaving the originals intact on cancellation, file collision or failed settings save.
+
+On a disposable Jellyfin 12.4 server, the PBS-only plugin rejected a relative path and saved `/downloads/PBS KIDS` through the Web folder picker. Downloads stayed off. The [local playback check](../tests/offline.py) used the same settings page to move two synthetic episodes to a mounted folder after removing their origin media. Both MP4s matched their original SHA-256 checksums. PlaybackInfo immediately used the new folder. The folder selection survived a server restart, and Web played the saved media. Clearing the field and saving moved the videos, metadata and artwork back to the default. The full Wild Kratts check below used the original location.
 
 ### Full Wild Kratts transfer and cold start
 

@@ -6,12 +6,13 @@ namespace PeabeeessKids;
 internal sealed record SavedEpisode(string Path, long Size, Listing Listing);
 
 // Only fixed catalog IDs are used as file names. No redirects or stream URLs go into the sidecar.
-internal sealed class EpisodeStore(string root)
+internal sealed class EpisodeStore(string root, bool customFolder = false)
 {
     private const long Limit = 768L * 1024 * 1024;
     private sealed record Details(string Title, int Seconds, DateTimeOffset Expires, long Size,
         string? Overview = null, string? SeriesOverview = null);
 
+    internal bool Accessible => !customFolder || OfflineStorage.IsMounted(root);
     internal long Revision => Directory.Exists(root) ? Directory.GetLastWriteTimeUtc(root).Ticks : 0;
 
     private string Movie(Episode episode) => Path.Combine(root, episode.Id + ".mp4");
@@ -25,6 +26,9 @@ internal sealed class EpisodeStore(string root)
 
     internal SavedEpisode? Get(Episode episode, DateTimeOffset now)
     {
+        if (!Accessible)
+            return null;
+
         var movie = new FileInfo(Movie(episode));
         if (!movie.Exists || movie.Length is < 12 or > Limit)
             return null;
@@ -47,21 +51,27 @@ internal sealed class EpisodeStore(string root)
         }
     }
 
-    internal void Remove(Episode episode)
+    internal static IEnumerable<string> FileNames(Episode episode)
     {
-        if (!Directory.Exists(root))
-            return;
-        File.Delete(Info(episode));
-        File.Delete(Movie(episode));
-        File.Delete(Info(episode) + ".partial");
-        File.Delete(Movie(episode) + ".partial");
+        yield return episode.Id + ".mp4";
         foreach (var kind in new[] { "poster", "thumb" })
         {
-            var stem = Art(episode, kind);
-            File.Delete(stem + ".jpg");
-            File.Delete(stem + ".png");
-            File.Delete(stem + ".partial");
+            yield return $"{episode.Id}-{kind}.jpg";
+            yield return $"{episode.Id}-{kind}.png";
         }
+        yield return episode.Id + ".json";
+    }
+
+    internal void Remove(Episode episode)
+    {
+        if (!Accessible || !Directory.Exists(root))
+            return;
+        foreach (var name in FileNames(episode))
+            File.Delete(Path.Combine(root, name));
+        File.Delete(Info(episode) + ".partial");
+        File.Delete(Movie(episode) + ".partial");
+        File.Delete(Art(episode, "poster") + ".partial");
+        File.Delete(Art(episode, "thumb") + ".partial");
     }
 
     // Older sidecars contain only playback data. A successful sync can fill the gaps
@@ -128,7 +138,10 @@ internal sealed class EpisodeStore(string root)
             || size is < 12 or > Limit)
             throw new InvalidDataException("Expected an available, bounded MP4 response.");
 
-        Directory.CreateDirectory(root);
+        if (!Accessible)
+            throw new IOException("The offline storage volume is unavailable.");
+        if (!customFolder)
+            Directory.CreateDirectory(root);
         var temp = Movie(episode) + ".partial";
         var meta = Info(episode) + ".partial";
         try

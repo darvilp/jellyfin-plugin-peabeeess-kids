@@ -259,6 +259,8 @@ def main(web, manual, offline=False):
         print("Generating local test media...")
         generate(directory)
         assets = f"{directory}/fixtures:/fixtures:ro"
+        downloads = directory / "downloads"
+        (downloads / "Kids Media").mkdir(parents=True)
         # Share one network namespace. Only Jellyfin is published, on host loopback.
         origin = docker("run", "-d", "--rm", "-p", "127.0.0.1::8096", "-v", assets,
                         "python:3.13-alpine", "python", "-m", "http.server", "8088",
@@ -267,7 +269,7 @@ def main(web, manual, offline=False):
             address = docker("port", origin, "8096/tcp")
             assert address.startswith("127.0.0.1:")
             server = docker("run", "-d", "--rm", "--network", "container:" + origin,
-                            "-v", assets, "-v", f"{directory}/tv:/tv:ro",
+                            "-v", assets, "-v", f"{directory}/tv:/tv:ro", "-v", f"{downloads}:/downloads",
                             "-v", f"{dll}:/config/plugins/Kids/{dll.name}:ro", "jellyfin/jellyfin:12.4")
             try:
                 exercise("http://" + address, server, directory, web, manual, offline)

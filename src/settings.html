@@ -3,7 +3,7 @@
 <head><title>Peabeeess Kids</title></head>
 <body>
 <div id="kidsOffline" data-role="page" class="page type-interior pluginConfigurationPage"
-     data-require="emby-button,emby-checkbox">
+     data-require="emby-button,emby-checkbox,emby-input">
     <div data-role="content">
         <div class="content-primary">
             <h1>Peabeeess Kids</h1>
@@ -12,7 +12,21 @@
                     <input is="emby-checkbox" type="checkbox" id="enableKids" />
                     <span>Enable the PBS KIDS channel</span>
                 </label>
-                <h2>Offline series</h2>
+                <h2>Offline downloads</h2>
+                <div class="inputContainer">
+                    <div style="display:flex;align-items:end;gap:.5em">
+                        <div style="flex:1;min-width:0">
+                            <label for="kidsFolder">Download folder</label>
+                            <input is="emby-input" type="text" id="kidsFolder" autocomplete="off"
+                                   spellcheck="false" aria-describedby="kidsFolderHelp kidsActiveFolder" />
+                        </div>
+                        <button is="emby-button" type="button" id="kidsBrowse" class="raised" disabled>Browse</button>
+                    </div>
+                    <div class="fieldDescription" id="kidsFolderHelp">Use a dedicated, writable folder on the Jellyfin server outside scanned libraries. In Docker, enter the mounted path inside the container. Clear the field to use the default.</div>
+                    <div id="kidsActiveFolder" style="overflow-wrap:anywhere"></div>
+                    <p id="kidsMove" role="note" hidden></p>
+                </div>
+                <h3>Offline series</h3>
                 <p>Select series to download their available episodes to this Jellyfin server. This build covers two series and only the episodes listed by this channel. Clients still need to reach Jellyfin.</p>
                 <div id="kidsShows"></div>
                 <p>Only select content you have permission to save. Copies expire with the listing. Disabling the channel or unchecking a series removes its files on sync.</p>
@@ -28,15 +42,52 @@
             const page = document.getElementById('kidsOffline');
             const pluginId = 'c10c8181-0f53-41c4-b3c6-1e6dc1edb760';
             const status = page.querySelector('[role=status]');
-            const save = page.querySelector('button');
+            const save = page.querySelector('button[type=submit]');
+            const folder = page.querySelector('#kidsFolder');
+            const browse = page.querySelector('#kidsBrowse');
+            const active = page.querySelector('#kidsActiveFolder');
+            const move = page.querySelector('#kidsMove');
+            let currentFolder = '';
+            let requestedFolder = '';
+            const showMove = () => {
+                const path = folder.value.trim() || folder.placeholder;
+                move.hidden = path === currentFolder;
+                move.textContent = path === requestedFolder
+                    ? 'Folder change pending. Keep both folders mounted. Reload after sync to confirm the active folder.'
+                    : 'Saving will move existing downloads and artwork during the next sync. Keep both folders mounted until it finishes.';
+            };
+            folder.addEventListener('input', showMove);
+            browse.addEventListener('click', () => {
+                const picker = new Dashboard.DirectoryBrowser();
+                picker.show({
+                    header: 'Select download folder',
+                    path: folder.value.trim() || undefined,
+                    callback: path => {
+                        folder.value = path;
+                        showMove();
+                        picker.close();
+                    }
+                });
+            });
             const enabled = page.querySelector('#enableKids');
             const shows = page.querySelector('#kidsShows');
             const updateChoices = () => shows.querySelectorAll('input').forEach(i => i.disabled = !enabled.checked);
             enabled.addEventListener('change', updateChoices);
+            function displayFolder(options) {
+                folder.value = options.OfflineFolder ?? options.offlineFolder ?? '';
+                folder.placeholder = options.DefaultOfflineFolder ?? options.defaultOfflineFolder;
+                requestedFolder = folder.value || folder.placeholder;
+                currentFolder = options.ActiveOfflineFolder ?? options.activeOfflineFolder;
+                active.textContent = 'Currently using ' + currentFolder;
+                showMove();
+            }
             page.addEventListener('pageshow', async function () {
                 save.disabled = true;
                 try {
                     const options = await ApiClient.getPluginConfiguration(pluginId);
+                    displayFolder(options);
+                    browse.hidden = !window.Dashboard?.DirectoryBrowser;
+                    browse.disabled = browse.hidden;
                     enabled.checked = options.EnableChannel ?? options.enableChannel;
                     const selected = options.OfflineSeries ?? options.offlineSeries ?? [];
                     shows.replaceChildren();
@@ -67,12 +118,16 @@
                 try {
                     await ApiClient.updatePluginConfiguration(pluginId, {
                         EnableChannel: enabled.checked,
+                        OfflineFolder: folder.value.trim(),
                         OfflineSeries: enabled.checked ? Array.from(shows.querySelectorAll('input:checked'), i => i.value) : []
                     });
                     if (!enabled.checked) shows.querySelectorAll('input').forEach(i => i.checked = false);
                     status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
-                } catch {
-                    status.textContent = 'Could not save the selection. Please retry.';
+                    displayFolder(await ApiClient.getPluginConfiguration(pluginId));
+                } catch (error) {
+                    status.textContent = error.status === 400
+                        ? 'Could not save. Use an absolute, writable server path with an existing parent and no existing Peabeeess files. Wait for any folder move to finish.'
+                        : 'Could not confirm the settings. Reload this page and check the server log.';
                 } finally {
                     save.disabled = false;
                 }
