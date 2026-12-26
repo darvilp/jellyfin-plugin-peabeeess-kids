@@ -2,21 +2,16 @@
 
 Browse available PBS KIDS full episodes from a **PBS KIDS** tile in Jellyfin. Open a series, choose a season and play an episode. Series posters, thumbnails and descriptions come from PBS KIDS. No separate metadata account or Media Manager key is needed.
 
-**Private preview for Jellyfin Server 12.4.0.** Tested with Jellyfin Web. Android TV behavior is still unverified. This is an independent project with no affiliation with or endorsement by PBS or Jellyfin.
+**[v1.0.4.0 release notes](docs/releases/v1.0.4.0.md) · Jellyfin Server 12.4.0**
+Tested with Jellyfin Web. Android TV behavior is still unverified. This independent project is unaffiliated with PBS and Jellyfin.
 
 ![PBS KIDS in My Media on Jellyfin Web](docs/images/my-media.png)
 
 ## Install and enable
 
-There is no public release yet. For private testing, extract the production ZIP and put `PeabeeessKids.dll` in its own folder under the server's plugins directory. Restart Jellyfin and confirm that **Peabeeess Kids** is active under **Dashboard → Plugins**. See the [build instructions](docs/development.md) to create a package.
+### Jellyfin repository
 
-1. Open **Dashboard → Plugins → Peabeeess Kids → Settings**.
-2. Enable the channel. Leave the download selections empty for streaming only.
-3. Choose **Save and sync**. The first scan can take a few minutes. Check **Dashboard → Scheduled Tasks → Sync offline series** for progress.
-4. Allow channel access for the intended Jellyfin users. Open **My Media → PBS KIDS** as a viewer.
-
-<details>
-<summary>Repository installation after the first public release</summary>
+The URL below works **only after the first public release**. For a private build, use the [manual installation](#manual-installation) below.
 
 In **Dashboard → Plugins → Manage Repositories → New Repository**, add **Peabeeess Kids** with this URL.
 
@@ -26,7 +21,18 @@ https://github.com/darvilp/jellyfin-plugin-peabeeess-kids/releases/latest/downlo
 
 Under **Plugins → Available**, select **Peabeeess Kids**, install it and restart the server. For later versions, run **Scheduled Tasks → Update Plugins** and restart after the update.
 
-</details>
+### Manual installation
+
+1. Download `PeabeeessKids_1.0.4.0.zip`. For a private build, open the successful [GitHub Actions run](https://github.com/darvilp/jellyfin-plugin-peabeeess-kids/actions/workflows/release.yml) and extract the **jellyfin-plugin** artifact to find this ZIP. You can also [build it locally](docs/development.md).
+2. Stop Jellyfin. Extract `PeabeeessKids.dll` from the plugin ZIP into its own folder under the server's plugins directory, for example `plugins/Peabeeess Kids_1.0.4.0/`. For a manual upgrade, move the previous plugin folder outside the plugins directory first. Keep your configuration and downloads in place.
+3. Start Jellyfin and confirm **Peabeeess Kids** is active under **Dashboard → Plugins**.
+
+### Enable the channel
+
+1. Open **Dashboard → Plugins → Peabeeess Kids → Settings**.
+2. Enable the channel. Leave both the series and favorites selections empty for streaming only.
+3. Choose **Save and sync**. The first scan can take a few minutes. Check **Dashboard → Scheduled Tasks → Sync offline series** for progress.
+4. Allow channel access for the intended Jellyfin users. Open **My Media → PBS KIDS** as a viewer.
 
 ## Choose which episodes appear
 

@@ -29,8 +29,9 @@ The packager writes a versioned ZIP and `manifest.json` to `dist/` by default. T
 
 The [Package Jellyfin plugin workflow](../.github/workflows/release.yml) runs the unit tests, builds a temporary `0.0.0.1` baseline and upgrades it to the candidate through Jellyfin Web. Both builds use the tagged or selected source. Only the tested candidate ZIP and manifest are uploaded as a workflow artifact.
 
-- **Test a build.** Once the workflow is on the default branch, use **Actions → Package Jellyfin plugin → Run workflow** and enter a four-part version greater than `0.0.0.1`, such as `1.0.0.0`. Manual runs and private tag builds never publish releases.
-- **Publish after going public.** Push a new four-part tag such as `v1.0.0.0` on the reviewed commit. Only tag pushes to the public `darvilp/jellyfin-plugin-peabeeess-kids` repository can publish. The workflow rejects duplicate or older release numbers and attaches the two tested files to the new latest GitHub release. A branch push alone does nothing.
+- **Test a build.** Use **Actions → Package Jellyfin plugin → Run workflow** and enter a four-part version greater than `0.0.0.1`, such as `1.0.4.0`. Manual runs and private tag builds never publish releases. The **jellyfin-plugin** artifact is available for 14 days.
+- **Prepare notes.** Commit the release text under `docs/releases/<tag>.md`, for example [v1.0.4.0](releases/v1.0.4.0.md). The publish job reads the file at the tagged commit. If the file is absent or empty, GitHub generates the notes.
+- **Publish after going public.** Push a new four-part tag such as `v1.0.4.0` on the reviewed commit. Only tag pushes to the public `darvilp/jellyfin-plugin-peabeeess-kids` repository can publish. The workflow rejects duplicate or older release numbers and attaches the two tested files to the new latest GitHub release. A branch push alone does nothing.
 - **Verify the first public release.** Fetch the repository URL in the [README](../README.md) without signing in. Confirm that the ZIP link and checksum match the release, then repeat the installation on a disposable Jellyfin server using that URL.
 
 ## Other checks
