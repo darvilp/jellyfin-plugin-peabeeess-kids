@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from zipfile import ZipFile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from offline import CONFIG
 from smoke import Client, docker, healthy, wait_until
@@ -66,7 +66,7 @@ def plugins(admin):
             if p["Id"] == CONFIG.split("/")[2].replace("-", "")]
 
 
-def install(page, admin):
+def install(page, admin, version):
     assert not plugins(admin)
     page.get_by_text("Manage Repositories", exact=True).click()
     page.get_by_text("New Repository", exact=True).click()
@@ -74,10 +74,23 @@ def install(page, admin):
     page.get_by_label("Repository URL").fill(REPOSITORY)
     page.get_by_text("Add", exact=True).last.click()
     wait_until(lambda: any(r["Url"] == REPOSITORY and r["Enabled"] for r in admin.api("/Repositories")))
+    packages = [p for p in admin.api("/Packages") if p["name"] == PLUGIN]
+    assert len(packages) == 1, "Jellyfin did not list the plugin from the local repository"
+    assert [v["version"] for v in packages[0]["versions"]] == [version]
+    print(f"Jellyfin accepted the repository and listed {PLUGIN} {version}.")
+    # Start a fresh dashboard load after saving. A hash-only navigation can race
+    # the repository dialog closing or reuse the earlier empty package list.
+    page.goto("about:blank")
     page.goto(admin.base + "/web/#/dashboard/plugins")
-    page.reload()
-    page.get_by_text("Available", exact=True).click()
-    page.locator(CARD).first.click()
+    page.get_by_text("Manage Repositories", exact=True).wait_for()
+    available = page.get_by_text("Available", exact=True)
+    available.click()
+    try:
+        page.locator(CARD).first.click()
+    except PlaywrightTimeoutError:
+        print("Available tab selected:", available.get_attribute("aria-selected"))
+        print("Plugin name visible:", page.get_by_text(PLUGIN, exact=True).first.is_visible())
+        raise
     page.get_by_role("button", name="Install", exact=True).first.click()
     page.get_by_text("Confirm Plugin Installation", exact=True).wait_for()
     page.get_by_role("button", name="Install", exact=True).last.click()
@@ -159,7 +172,7 @@ def exercise(browser, base, server, repo, baseline, candidate):
         return user
 
     page = dashboard()
-    install(page, admin)
+    install(page, admin, baseline[0])
     admin = activate(page, baseline)
     page = dashboard()
     saved = configure(page, admin)
