@@ -77,6 +77,16 @@ python -u tests/install.py "$work/first" "$work/next"
 
 The packager writes a versioned ZIP and `manifest.json` to `dist/` by default. The manifest has a stable plugin ID, the pinned Jellyfin ABI, a timestamp, Jellyfin's required MD5 checksum of the ZIP and a URL tied to the exact release tag. It advertises one version. Older ZIPs stay attached to their original releases.
 
+### Release automation
+
+The [Package Jellyfin plugin workflow](.github/workflows/release.yml) runs the unit tests, builds a temporary `0.0.0.1` baseline and upgrades it to the candidate through Jellyfin Web. Both builds use the tagged or selected source. Only the tested candidate ZIP and manifest are uploaded as a workflow artifact.
+
+- **Test a build.** Once the workflow is on the default branch, use **Actions → Package Jellyfin plugin → Run workflow** and enter a four-part version greater than `0.0.0.1`, such as `1.0.0.0`. Manual runs and private tag builds never publish releases.
+- **Publish after going public.** Push a new four-part tag such as `v1.0.0.0` on the reviewed commit. Only tag pushes to the public `darvilp/jellyfin-plugin-peabeeess-kids` repository can publish. The workflow rejects duplicate or older release numbers and attaches the two tested files to the new latest GitHub release. A branch push alone does nothing.
+- **Verify the first public release.** Fetch the repository URL above without signing in. Confirm that the ZIP link and checksum match the release, then repeat the installation on a disposable Jellyfin server using that URL.
+
+### Other checks
+
 The local smoke scripts use `tests/Local/bin/Release/net10.0/PeabeeessKids.Local.dll` built by the test command. They create disposable accounts, a synthetic origin and a control TV library, publish Jellyfin only on 127.0.0.1, and tear down the containers on exit. Use `--manual` in a private terminal for the generated URL and passwords. Press Enter to stop.
 
 For an opt-in network check, run `python -u tests/sample.py` after building the main project. It uses a fresh Jellyfin container and Linux CA bundle. It enables streaming via the dashboard, leaves downloads unchecked, and checks the Web posters, descriptions, episode thumbnails and playback for both fixed listings. Availability, images and network responses can change.

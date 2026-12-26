@@ -1,0 +1,85 @@
+name: Package Jellyfin plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Four-part version to build and test without publishing
+        required: true
+        type: string
+        default: '1.0.0.0'
+  push:
+    tags: ['v*.*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test plugin and packaging
+        run: |
+          dotnet test tests -c Release
+          python3 -m unittest discover -s tests -p 'test_packaging.py'
+      - name: Package baseline and candidate
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          python3 tools/package_plugin.py 0.0.0.1 --output "$RUNNER_TEMP/baseline"
+          python3 tools/package_plugin.py "$VERSION" --output dist
+      - name: Install and update through Jellyfin Web 12.4.0
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install playwright==1.62.0
+          "$RUNNER_TEMP/browser/bin/python" -u tests/install.py "$RUNNER_TEMP/baseline" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jellyfin-plugin
+          path: |
+            dist/PeabeeessKids_*.zip
+            dist/manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: package
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'darvilp/jellyfin-plugin-peabeeess-kids' &&
+      github.event.repository.visibility == 'public'
+    concurrency: publish-jellyfin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jellyfin-plugin
+          path: dist
+      - name: Publish the tested assets as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > published.txt
+          newest=$(sed -nE '/^v[0-9]+(\.[0-9]+){3}$/p' published.txt | sort -V | tail -1)
+          if [[ -n "$newest" ]] && ! printf '%s\n' "$newest" "$GITHUB_REF_NAME" | sort -V -C -u; then
+            echo "::error::The new version must be greater than $newest"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --generate-notes \
+            "dist/PeabeeessKids_${GITHUB_REF_NAME#v}.zip" dist/manifest.json
