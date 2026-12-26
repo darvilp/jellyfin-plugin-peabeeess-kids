@@ -6,9 +6,17 @@ All catalog metadata and artwork come from PBS KIDS. The channel uses PBS series
 
 ## Administrator controls
 
-In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. Enable the channel and press **Save and sync** to make it available. A new installation starts disabled. With both series unchecked, playback uses the PBS-supplied HLS stream. Look under **My Media → PBS KIDS** and open a series, season and episode. Set channel visibility in the user's Jellyfin policy.
+In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. Enable the channel and press **Save and sync** to make it available. A new installation starts disabled. Playback uses the PBS-supplied HLS stream unless a valid server copy is available. Look under **My Media → PBS KIDS** and open a series, season and episode. Set channel visibility in the user's Jellyfin policy.
 
-For offline use, select an eligible series only when authorized to store its episodes. **Save and sync** queues **Scheduled Tasks → Sync offline series**. The server saves the selected MP4s and their descriptions, and tries to save each poster and episode thumbnail for offline browsing. Clients still need access to that server. There is no player menu extension. The task also runs at startup and every six hours. Each of the two current entries has a 768 MiB limit.
+Only enable offline use when authorized to store the episodes. **Save and sync** queues **Scheduled Tasks → Sync offline series**. The server saves the selected MP4s and their descriptions, and tries to save each poster and episode thumbnail for offline browsing. Clients still need access to that server. The task also runs at startup and every six hours. Each of the two current entries has a 768 MiB limit.
+
+### Download favorite series
+
+1. In **Download favorite series**, check the Jellyfin users whose favorites should trigger downloads. Everyone starts unchecked, including on upgrade. Choose **Save and sync** to include their existing favorites.
+2. As one of those users, open a PBS KIDS **series** and toggle its heart. Jellyfin queues a sync. Season, episode and ordinary library favorites have no effect. Users must be active, have access to the series and have Jellyfin playback and download permissions.
+3. To keep a series independently of Favorites, check it under **Offline series**. There is one shared copy per episode. If two opted-in users favorite a series, either can remove their heart without affecting the other. Sync removes the series only after the last eligible favorite and the manual selection are both gone. Unchecking a user leaves their Jellyfin favorites intact.
+
+These settings only control server storage. They never grant channel access or add a player button. Expiry and catalog removal still apply. Disabling the channel in Settings clears the selections and queues cleanup.
 
 A selected local copy takes precedence on source resolution. A copy is ineligible when less than its runtime plus five minutes remains. Sync removes expired or unavailable copies, along with files for deselected shows or a disabled channel. Existing Jellyfin source links may persist for five minutes. Physical cleanup requires a running server and a successful task. An outage can delay learning about a removal. No indefinite archive is provided. See [catalog and usage notes](docs/catalog.md).
 

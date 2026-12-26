@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Xml.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
@@ -13,6 +14,7 @@ public sealed class Settings : BasePluginConfiguration
 {
     public bool EnableChannel { get; set; } = Catalog.EnabledByDefault;
     public string[] OfflineSeries { get; set; } = [];
+    public Guid[] FavoriteUserIds { get; set; } = [];
     public string OfflineFolder { get; set; } = string.Empty;
 
     // Only the server can supply the source of a pending move. Keep it in Jellyfin's XML
@@ -31,16 +33,21 @@ public sealed class Settings : BasePluginConfiguration
     [XmlIgnore]
     public Dictionary<string, string> AvailableSeries => Catalog.Shows.ToDictionary(s => s.Slug, s => s.Title);
 
-    internal bool Selected(Show show) => EnableChannel && OfflineSeries?.Contains(show.Slug) == true;
+    internal bool Selected(Show show, IReadOnlySet<string>? favorites = null) => EnableChannel &&
+        (OfflineSeries?.Contains(show.Slug) == true ||
+         (FavoriteUserIds is { Length: > 0 } && favorites?.Contains(show.SeriesId) == true));
 }
 
-public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
+public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
 {
     private readonly ITaskManager _tasks;
+    private readonly IUserDataManager _userData;
+    private readonly SeriesFavorites _favorites;
+    private HashSet<string>? _favoriteSeries;
     internal static Plugin? Instance { get; private set; }
     internal static bool Enabled => Instance?.Configuration.EnableChannel ?? Catalog.EnabledByDefault;
     private readonly IMemoryCache _cache;
-    private readonly Lock _folderLock = new();
+    private readonly Lock _settingsLock = new();
     private bool _moving;
     internal string DefaultFolder { get; }
     internal EpisodeStore Store
@@ -52,12 +59,44 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
         }
     }
 
-    public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks, IMemoryCache cache) : base(paths, xml)
+    public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks, IMemoryCache cache,
+        ILibraryManager library, IUserManager users, IUserDataManager userData) : base(paths, xml)
     {
         _tasks = tasks;
         _cache = cache;
+        _userData = userData;
+        _favorites = new SeriesFavorites(library, users, userData);
         DefaultFolder = Path.Combine(paths.DataPath, "peabeeess-kids", "offline");
         Instance = this;
+        _userData.UserDataSaved += OnUserDataSaved;
+    }
+
+    public void Dispose() => _userData.UserDataSaved -= OnUserDataSaved;
+
+    private void OnUserDataSaved(object? sender, UserDataSaveEventArgs change)
+    {
+        if (!_favorites.AffectsSelection(Configuration, change))
+            return;
+
+        InvalidateFavorites();
+        _tasks.QueueScheduledTask<OfflineTask>();
+    }
+
+    internal void InvalidateFavorites()
+    {
+        lock (_settingsLock)
+            _favoriteSeries = null;
+    }
+
+    internal bool Selected(Show show)
+    {
+        lock (_settingsLock)
+        {
+            var settings = Configuration;
+            if (settings.EnableChannel && settings.FavoriteUserIds is { Length: > 0 } && !settings.Selected(show))
+                _favoriteSeries ??= _favorites.Read(settings.FavoriteUserIds);
+            return settings.Selected(show, _favoriteSeries);
+        }
     }
 
     public override Guid Id => new("c10c8181-0f53-41c4-b3c6-1e6dc1edb760");
@@ -65,7 +104,15 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     public override string Description => "Browse PBS KIDS episodes and manage time-limited server copies.";
 
     internal SavedEpisode? Saved(Show show, Episode episode) =>
-        Configuration.Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow) : null;
+        Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow) : null;
+
+    internal void Remove(Episode episode)
+    {
+        if (Store.Remove(episode))
+            InvalidateSource(episode);
+    }
+
+    internal void InvalidateSource(Episode episode) => _cache.Remove(episode.Id);
 
     internal SeriesMetadata? SavedSeries(Show show) =>
         show.Episodes.Select(episode => Saved(show, episode)?.Listing.Series).FirstOrDefault(s => s is not null);
@@ -78,7 +125,8 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         var next = (Settings)configuration;
-        lock (_folderLock)
+        next.FavoriteUserIds = (next.FavoriteUserIds ?? []).Where(id => id != Guid.Empty).Distinct().ToArray();
+        lock (_settingsLock)
         {
             var current = Configuration;
             var destination = OfflineStorage.Normalize(next.OfflineFolder, DefaultFolder);
@@ -94,6 +142,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
                 ? null : current.ActiveOfflineFolder;
             try
             {
+                _favoriteSeries = null;
                 base.UpdateConfiguration(next);
             }
             catch
@@ -108,7 +157,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     internal async Task ApplyFolderAsync(Episode[] episodes, CancellationToken token)
     {
         Settings settings;
-        lock (_folderLock)
+        lock (_settingsLock)
         {
             settings = Configuration;
             if (!Store.Accessible)
@@ -124,25 +173,26 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
         {
             await OfflineStorage.MoveAsync(settings.MoveFrom, settings.Destination, episodes, () =>
             {
-                lock (_folderLock)
+                lock (_settingsLock)
                 {
                     var updated = new Settings
                     {
                         OfflineFolder = Configuration.OfflineFolder,
                         EnableChannel = Configuration.EnableChannel,
-                        OfflineSeries = Configuration.OfflineSeries
+                        OfflineSeries = Configuration.OfflineSeries,
+                        FavoriteUserIds = Configuration.FavoriteUserIds
                     };
                     SaveConfiguration(updated);
                     Configuration = updated;
                     // ChannelManager 12.4 caches file paths by external episode ID for five minutes.
                     foreach (var episode in episodes)
-                        _cache.Remove(episode.Id);
+                        InvalidateSource(episode);
                 }
             }, token);
         }
         finally
         {
-            lock (_folderLock)
+            lock (_settingsLock)
                 _moving = false;
         }
     }
@@ -153,7 +203,7 @@ public sealed class OfflineTask : IScheduledTask
     public string Key => "PeabeeessKidsOffline";
     public string Name => "Sync offline series";
     public string Category => "Peabeeess Kids";
-    public string Description => "Save selected MP4s until expiry. Remove expired, unavailable and deselected episodes.";
+    public string Description => "Sync selected series and opted-in users’ favorites. Remove expired, unavailable and unrequested episodes.";
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
         [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(6).Ticks },
@@ -164,6 +214,8 @@ public sealed class OfflineTask : IScheduledTask
         if (Plugin.Instance is not { } plugin)
             return;
 
+        // Re-read Jellyfin's saved favorites even when the server missed a change event.
+        plugin.InvalidateFavorites();
         var failures = new List<Exception>();
         var episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
         // Expiration and deselection still apply if the destination cannot accept a move.
@@ -172,7 +224,7 @@ public sealed class OfflineTask : IScheduledTask
             foreach (var (show, episode) in episodes)
             {
                 if (plugin.Saved(show, episode) is null)
-                    plugin.Store.Remove(episode);
+                    plugin.Remove(episode);
             }
         }
         await plugin.ApplyFolderAsync(episodes.Select(e => e.Episode).ToArray(), cancellationToken);
@@ -182,8 +234,8 @@ public sealed class OfflineTask : IScheduledTask
             try
             {
                 if (plugin.Saved(show, episode) is null)
-                    plugin.Store.Remove(episode);
-                if (plugin.Configuration.Selected(show))
+                    plugin.Remove(episode);
+                if (plugin.Selected(show))
                     await Sync(plugin, show, episode, cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
@@ -202,9 +254,9 @@ public sealed class OfflineTask : IScheduledTask
     private static async Task Sync(Plugin plugin, Show show, Episode episode, CancellationToken token)
     {
         var listing = await Catalog.ConfirmEpisode(show, episode, token);
-        if (listing?.Download is null || !plugin.Configuration.Selected(show))
+        if (listing?.Download is null || !plugin.Selected(show))
         {
-            plugin.Store.Remove(episode);
+            plugin.Remove(episode);
             return;
         }
         if (plugin.Saved(show, episode) is { } saved && saved.Listing.Expires <= listing.Expires)
@@ -213,14 +265,15 @@ public sealed class OfflineTask : IScheduledTask
         }
         else
         {
-            plugin.Store.Remove(episode);
+            plugin.Remove(episode);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromMinutes(15));
             using var response = await Catalog.OpenDownload(listing, timeout.Token);
             await plugin.Store.Save(episode, listing, response, timeout.Token);
+            plugin.InvalidateSource(episode);
         }
         await plugin.Store.CacheArtwork(episode, listing, token);
-        if (!plugin.Configuration.Selected(show))
-            plugin.Store.Remove(episode);
+        if (!plugin.Selected(show))
+            plugin.Remove(episode);
     }
 }

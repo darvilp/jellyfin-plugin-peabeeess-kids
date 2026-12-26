@@ -1,5 +1,8 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using PeabeeessKids;
 using Xunit;
 
@@ -13,12 +16,46 @@ public class OfflineTests
         var settings = new Settings();
         Assert.False(settings.EnableChannel);
         Assert.Empty(settings.OfflineSeries);
+        Assert.Empty(settings.FavoriteUserIds);
         Assert.False(new KidsChannel().IsEnabledFor("viewer"));
         Assert.Equal(["wild-kratts", "sesame-street"], settings.AvailableSeries.Keys);
         settings.EnableChannel = true;
         settings.OfflineSeries = ["wild-kratts"];
         Assert.True(settings.Selected(Catalog.Shows[0]));
         Assert.False(settings.Selected(Catalog.Shows[1]));
+    }
+
+    [Fact]
+    public void ManualSelectionsAndFavoriteSeriesAreIndependent()
+    {
+        var first = Catalog.Shows[0];
+        var second = Catalog.Shows[1];
+        var settings = new Settings { EnableChannel = true, OfflineSeries = [first.Slug] };
+        var favorites = new HashSet<string> { second.SeriesId };
+        Assert.False(settings.Selected(second, favorites));
+        settings.FavoriteUserIds = [Guid.NewGuid()];
+        Assert.True(settings.Selected(first, favorites));
+        Assert.True(settings.Selected(second, favorites));
+        settings.OfflineSeries = [];
+        Assert.False(settings.Selected(first, favorites));
+        Assert.True(settings.Selected(second, favorites));
+        settings.EnableChannel = false;
+        Assert.False(settings.Selected(second, favorites));
+    }
+
+    [Fact]
+    public void FavoritesRequireActiveProfilesWithPlaybackAndDownloadPermissions()
+    {
+        var user = new User("profile", "auth", "reset");
+        user.SetPermission(PermissionKind.EnableMediaPlayback, true);
+        Assert.False(SeriesFavorites.Eligible(user));
+        user.SetPermission(PermissionKind.EnableContentDownloading, true);
+        Assert.True(SeriesFavorites.Eligible(user));
+        user.SetPermission(PermissionKind.IsDisabled, true);
+        Assert.False(SeriesFavorites.Eligible(user));
+        user.SetPermission(PermissionKind.IsDisabled, false);
+        user.SetPermission(PermissionKind.EnableMediaPlayback, false);
+        Assert.False(SeriesFavorites.Eligible(user));
     }
 
     private static HttpResponseMessage Mp4(string content)

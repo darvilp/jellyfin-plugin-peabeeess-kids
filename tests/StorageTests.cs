@@ -16,13 +16,16 @@ public sealed class StorageTests : IDisposable
         var serializer = new XmlSerializer(typeof(Settings));
         var legacy = (Settings)serializer.Deserialize(new StringReader("<Settings><EnableChannel>true</EnableChannel></Settings>"))!;
         Assert.Equal(string.Empty, legacy.OfflineFolder);
+        Assert.Empty(legacy.FavoriteUserIds);
         Assert.Equal(_root.FullName, OfflineStorage.Normalize("  ", _root.FullName));
-        var settings = new Settings { MoveFrom = "previous", OfflineFolder = "destination" };
+        var settings = new Settings { MoveFrom = "previous", OfflineFolder = "destination",
+            FavoriteUserIds = [Guid.NewGuid(), Guid.NewGuid()] };
         var xml = new StringWriter();
         serializer.Serialize(xml, settings);
         var loaded = (Settings)serializer.Deserialize(new StringReader(xml.ToString()))!;
         Assert.Equal("previous", loaded.ActiveOfflineFolder);
         Assert.Equal("destination", loaded.OfflineFolder);
+        Assert.Equal(settings.FavoriteUserIds, loaded.FavoriteUserIds);
         var client = JsonSerializer.Deserialize<Settings>("""{"MoveFrom":"untrusted","OfflineFolder":"new"}""")!;
         Assert.Null(client.MoveFrom);
         Assert.Equal("new", client.ActiveOfflineFolder);

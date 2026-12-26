@@ -62,16 +62,18 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         yield return episode.Id + ".json";
     }
 
-    internal void Remove(Episode episode)
+    internal bool Remove(Episode episode)
     {
         if (!Accessible || !Directory.Exists(root))
-            return;
+            return false;
+        var hadVideo = File.Exists(Movie(episode));
         foreach (var name in FileNames(episode))
             File.Delete(Path.Combine(root, name));
         File.Delete(Info(episode) + ".partial");
         File.Delete(Movie(episode) + ".partial");
         File.Delete(Art(episode, "poster") + ".partial");
         File.Delete(Art(episode, "thumb") + ".partial");
+        return hadVideo;
     }
 
     // Older sidecars contain only playback data. A successful sync can fill the gaps

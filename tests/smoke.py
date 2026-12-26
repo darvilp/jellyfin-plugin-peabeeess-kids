@@ -18,12 +18,12 @@ class Client:
         self.auth = (f'MediaBrowser Client="Kids smoke", Device="Test", '
                      f'DeviceId="{secrets.token_hex(8)}", Version="1.0"')
 
-    def api(self, path, body=None, **params):
+    def api(self, path, body=None, *, method=None, **params):
         headers = {"Authorization": self.auth, "Content-Type": "application/json",
                    "Accept": 'application/json; Profile="PascalCase"'}
         data = json.dumps(body).encode() if body is not None else None
         url = self.base + path + ("?" + urlencode(params) if params else "")
-        with urlopen(Request(url, data=data, headers=headers), timeout=30) as response:
+        with urlopen(Request(url, data=data, headers=headers, method=method), timeout=30) as response:
             raw = response.read()
             if response.headers.get_content_type() == "application/json":
                 return json.loads(raw)

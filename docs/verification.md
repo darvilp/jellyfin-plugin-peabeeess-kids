@@ -17,7 +17,7 @@ The two non-admin accounts both had access to **Control TV**, an ordinary TV lib
 | Tile and browse | Viewer received the channel in Channels and UserViews. Two series, one season each, four episodes. PNG artwork returned at every level. | My Media showed the channel separately from Control TV. Opened Orbit Workshop, Season 1 and both episode listings on a new server. |
 | Playback | PlaybackInfo selected the synthetic HLS. FFmpeg decoded audio and video from the segment returned through Jellyfin's master and media playlists. | Season Play started Many Moons. Seeking near the end worked. Jellyfin transcoded video and copied AAC audio. |
 | Global search | No Orbit Workshop match before browsing. After browsing, both recursive Items and Search Hints found Many Moons for the viewer. The control was searchable after its library scan. | Searching for Workshop found both shows for the viewer and only Control Workshop for the restricted account. |
-| Favorites and resume | Both sources appeared in favorites. Playback reports at 120 seconds put both in Resume. Marking them played removed both. The channel favorite survived restart. | Only API state was verified for these features. |
+| Favorites and resume | Both sources appeared in favorites. Playback reports at 120 seconds put both in Resume. Marking them played removed both. The channel favorite survived restart. | Clicking the series heart added and removed a favorite in the offline check. Resume was checked via API. |
 | Next Up | The series-specific query returned Kelp Forest after High Tide. The global query returned the control's second episode and omitted the channel's next episode. | The series page offered Next Up. The global home row showed the control after completion. |
 | Autoplay | Queue construction and episode limits are client decisions. | With default autoplay on, seeking the first episode to six seconds before the end triggered a second PlaybackInfo request and playback of Counting Rings. No cap or end-of-series policy was tested. |
 | Restricted profile | The channel was absent from Channels, UserViews and global search. Standard parent browse returned 401, item lookup and PlaybackInfo returned 404. The channel-specific listing returned 404 with the plugin’s profile check. Both users could fetch the control MP4. | No channel tile or channel search result. Control TV remained visible. |
@@ -51,9 +51,17 @@ A separate disposable upgrade check started from the code at `6e29921` with the 
 
 ## Offline series check
 
+### Shared downloads from Favorites
+
+All 45 focused tests passed. The PBS-only admin page listed the demo accounts with neither opted in. Selecting just one persisted across **Save and sync**, a folder change and a page reload. No PBS media was downloaded for this check.
+
+The [offline test](../tests/offline.py) used a separate fixture server. An administrator enabled two non-admin profiles in **Download favorite series** with no manual series checked. A viewer clicked the heart on the series page in Web. The task ran and PlaybackInfo changed from HLS to a local MP4. The second profile favorited the same series via API. Removing the first heart in Web kept the shared files. Removing the last series heart for another show removed just that show despite an episode favorite. An unenrolled account’s favorite did not count.
+
+Opting out the remaining profile released its files and preserved its favorite. Opting it back in picked up the existing heart. Revoking channel access excluded that profile on sync and restoring access made it eligible again. A favorite alone kept the downloads through a folder move, restart and Web playback without the origin. Manually selecting the series then kept it after the last opted-in profile removed its heart. Unchecking the manual selection removed the files.
+
 ### Configurable download folder
 
-All 43 focused tests passed. The [storage tests](../tests/StorageTests.cs) cover upgrading existing settings, validating paths, detecting a disconnected volume, preserving expiry and leaving the originals intact on cancellation, file collision or failed settings save.
+The [storage tests](../tests/StorageTests.cs) cover upgrading existing settings, validating paths, detecting a disconnected volume, preserving expiry and leaving the originals intact on cancellation, file collision or failed settings save.
 
 On a disposable Jellyfin 12.4 server, the PBS-only plugin rejected a relative path and saved `/downloads/PBS KIDS` through the Web folder picker. Downloads stayed off. The [local playback check](../tests/offline.py) used the same settings page to move two synthetic episodes to a mounted folder after removing their origin media. Both MP4s matched their original SHA-256 checksums. PlaybackInfo immediately used the new folder. The folder selection survived a server restart, and Web played the saved media. Clearing the field and saving moved the videos, metadata and artwork back to the default. The full Wild Kratts check below used the original location.
 
@@ -71,7 +79,7 @@ The scheduled startup sync reported a network failure because PBS was unreachabl
 
 ### Synthetic regression check
 
-In the independent fixture environment the administrator selected **Orbit Workshop** and clicked **Save and sync**. The viewer could not write plugin settings. The task completed and saved exactly two matching MP4s. After removing all origin MP4s, HLS playlists, segments and the selected show’s source artwork, a server restart preserved the same item IDs. The viewer received the original PNG bytes for the series, season and both episodes and retained the series and episode descriptions. Both saved episodes returned local video. **High Tide** in the unselected series had no playable source. Web played the saved episode as the viewer. The restricted profile was denied access to the channel listing, PlaybackInfo and saved video stream. Deselecting the show removed the two videos, two metadata files and four cached images. This tests loss of the origin with the server still available to clients. No PBS episodes were archived.
+In the independent fixture environment the viewer favorited **Orbit Workshop** and could not write plugin settings. The task completed and saved exactly two matching MP4s. After removing all origin MP4s, HLS playlists, segments and the selected show’s source artwork, a server restart preserved the same item IDs. The viewer received the original PNG bytes for the series, season and both episodes and retained the series and episode descriptions. Both saved episodes returned local video. **High Tide** in the unselected series had no playable source. Web played the saved episode as the viewer. The restricted profile was denied access to the channel listing, PlaybackInfo and saved video stream. Deselecting the show removed the two videos, two metadata files and four cached images. This tests loss of the origin with the server still available to clients. No PBS episodes were archived.
 
 ## Short Android TV checklist
 
@@ -81,3 +89,4 @@ No Android TV emulator or physical TV was available. Use a disposable instance a
 2. Favorite the episode, stop at two minutes and reopen it. Check resume, search and Favorites. Repeat with Control TV.
 3. Finish episode one with autoplay on, then off. Check episode two and global versus series Next Up. Check that the last episode stops. Do not assume the standalone app's cap.
 4. Switch to restricted. Confirm the tile, search result and prior playback are inaccessible and the control still plays.
+5. With the viewer opted in and no manual selection, use the series heart on TV. Check the server task and saved file, then remove the heart and check cleanup. Repeat with a second eligible favorite to confirm retention.
