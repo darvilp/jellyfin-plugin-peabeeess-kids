@@ -27,8 +27,13 @@
                     <p id="kidsMove" role="note" hidden></p>
                 </div>
                 <h3>Offline series</h3>
-                <p>Keep the available episodes of these series on this server, even when nobody has favorited them. Only episodes listed in the channel are included.</p>
-                <div id="kidsShows"></div>
+                <p>Each selected series downloads eligible episodes across all seasons, including new episodes as they appear. A series can use several GB. Episodes without a known expiry are streaming only.</p>
+                <p id="kidsCatalog" aria-live="polite"></p>
+                <div class="inputContainer">
+                    <label for="kidsFilter">Find a series</label>
+                    <input is="emby-input" type="search" id="kidsFilter" autocomplete="off" />
+                </div>
+                <div id="kidsShows" style="max-height:19em;overflow:auto"></div>
                 <h3>Download favorite series</h3>
                 <p>Choose whose PBS KIDS series favorites to download, including existing favorites. Users need access to the series and permission to play and download media.</p>
                 <div id="kidsFavoriteUsers"></div>
@@ -82,6 +87,16 @@
             const enabled = page.querySelector('#enableKids');
             const keep = page.querySelector('#kidsKeepAfterExpiry');
             const shows = page.querySelector('#kidsShows');
+            const filter = page.querySelector('#kidsFilter');
+            const catalog = page.querySelector('#kidsCatalog');
+            let timer;
+            function filterShows() {
+                const term = filter.value.trim().toLowerCase();
+                shows.querySelectorAll('label').forEach(label => {
+                    label.style.display = label.textContent.toLowerCase().includes(term) ? '' : 'none';
+                });
+            }
+            filter.addEventListener('input', filterShows);
             const profiles = page.querySelector('#kidsFavoriteUsers');
             const updateChoices = () => [shows, profiles].forEach(group =>
                 group.querySelectorAll('input').forEach(i => i.disabled = !enabled.checked));
@@ -100,6 +115,33 @@
                 group.append(label);
             }
             enabled.addEventListener('change', updateChoices);
+            function displaySeries(options, selected) {
+                clearTimeout(timer);
+                const entries = Object.entries(options.AvailableSeries ?? options.availableSeries ?? {});
+                shows.replaceChildren();
+                for (const [slug, title] of entries.sort((a, b) => a[1].localeCompare(b[1]))) {
+                    addChoice(shows, slug, title, selected.includes(slug));
+                }
+                filter.disabled = !entries.length;
+                filterShows();
+                updateChoices();
+                if (entries.length) {
+                    catalog.textContent = entries.length + ' series. Clear the search to see all selections.';
+                } else if (options.EnableChannel ?? options.enableChannel) {
+                    catalog.textContent = 'Waiting for the first catalog update. Check Scheduled Tasks → Sync offline series for progress or errors.';
+                    timer = setTimeout(async () => {
+                        try {
+                            const latest = await ApiClient.getPluginConfiguration(pluginId);
+                            displaySeries(latest, latest.OfflineSeries ?? latest.offlineSeries ?? []);
+                        } catch {
+                            catalog.textContent = 'Reload this page to check for series.';
+                        }
+                    }, 5000);
+                } else {
+                    catalog.textContent = 'Enable the channel and choose Save and sync to load series from PBS KIDS.';
+                }
+            }
+            page.addEventListener('pagehide', () => clearTimeout(timer));
             function displayFolder(options) {
                 folder.value = options.OfflineFolder ?? options.offlineFolder ?? '';
                 folder.placeholder = options.DefaultOfflineFolder ?? options.defaultOfflineFolder;
@@ -120,10 +162,8 @@
                     enabled.checked = options.EnableChannel ?? options.enableChannel;
                     keep.checked = options.KeepAfterExpiry ?? options.keepAfterExpiry ?? false;
                     const selected = options.OfflineSeries ?? options.offlineSeries ?? [];
-                    shows.replaceChildren();
-                    for (const [slug, title] of Object.entries(options.AvailableSeries ?? options.availableSeries)) {
-                        addChoice(shows, slug, title, selected.includes(slug));
-                    }
+                    filter.value = '';
+                    displaySeries(options, selected);
                     const normalize = id => id.replaceAll('-', '').toLowerCase();
                     const optedIn = (options.FavoriteUserIds ?? options.favoriteUserIds ?? []).map(normalize);
                     profiles.replaceChildren();
@@ -153,7 +193,9 @@
                     if (!enabled.checked) [shows, profiles].forEach(group =>
                         group.querySelectorAll('input:checked').forEach(i => i.checked = false));
                     status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
-                    displayFolder(await ApiClient.getPluginConfiguration(pluginId));
+                    const latest = await ApiClient.getPluginConfiguration(pluginId);
+                    displayFolder(latest);
+                    displaySeries(latest, latest.OfflineSeries ?? latest.offlineSeries ?? []);
                 } catch (error) {
                     status.textContent = error.status === 400
                         ? 'Could not save. Use an absolute, writable server path with an existing parent and no existing Peabeeess files. Wait for any folder move to finish.'

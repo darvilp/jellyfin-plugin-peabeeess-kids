@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MediaBrowser.Controller.MediaEncoding;
@@ -12,19 +11,12 @@ using MediaBrowser.Model.MediaInfo;
 
 namespace PeabeeessKids;
 
-// Only these pre-matched shows and media IDs are eligible. URLs come from their public listings.
-internal static class Catalog
+internal static partial class Catalog
 {
     internal const string ChannelName = "PBS KIDS";
     internal static bool EnabledByDefault => false;
     internal static ImageType[] ChannelImages => [];
     internal static DynamicImageResponse ChannelImage(ImageType type) => new();
-
-    internal static readonly Show[] Shows =
-    [
-        new("wild-kratts", "Wild Kratts", 1, [new("2065627471", 26)]),
-        new("sesame-street", "Sesame Street", 54, [new("3097350011", 14)])
-    ];
 
     private static readonly HttpClient Client = new(new HttpClientHandler
     {
@@ -37,21 +29,13 @@ internal static class Catalog
         return JsonDocument.Parse(await Client.GetByteArrayAsync(url, token));
     }
 
-    internal static async Task<SeriesMetadata?> GetSeries(Show show, CancellationToken token)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(6));
-        try
-        {
-            using var feed = await ProgramFeed(show, timeout.Token);
-            return ReadSeries(feed.RootElement, show);
-        }
-        catch (Exception e) when (!token.IsCancellationRequested &&
-            e is HttpRequestException or OperationCanceledException or JsonException)
-        {
-            return null; // Keep the folder browsable during a provider outage.
-        }
-    }
+    internal static Task<SeriesMetadata?> GetSeries(Show show, CancellationToken token) =>
+        Task.FromResult(show.Metadata);
+
+    internal static bool Listed(Episode episode) => episode.Info?.Available(DateTimeOffset.UtcNow) == true;
+
+    internal static Task<Listing?> GetEpisode(Show show, Episode episode, CancellationToken token) =>
+        Task.FromResult(Listed(episode) ? episode.Info : null);
 
     internal static SeriesMetadata? ReadSeries(JsonElement feed, Show show)
     {
@@ -60,8 +44,11 @@ internal static class Catalog
             || Text(row, "slug") != show.Slug || Text(row, "title") != show.Title)
             return null;
 
-        return new(Image(row, "poster_2x3", "contentchannels"), Description(row));
+        return new(SeriesImage(row), Description(row));
     }
+
+    private static string? SeriesImage(JsonElement row) =>
+        Image(row, "poster_2x3", "contentchannels") ?? Image(row, "mezzanine_16x9", "contentchannels");
 
     private static string? Description(JsonElement row)
     {
@@ -99,83 +86,70 @@ internal static class Catalog
     private static bool IsRedirect(string? uri) => uri is not null
         && Regex.IsMatch(uri, @"\Ahttps://urs[.]pbs[.]org/redirect/[a-zA-Z0-9_-]+/p/pbs-kids/\z");
 
-    internal static Listing? ReadListing(JsonElement feed, Show show, Episode episode, DateTimeOffset now)
+    private static bool HasType(JsonElement row, string key, JsonValueKind type) =>
+        row.TryGetProperty(key, out var value) && value.ValueKind == type;
+
+    // Episode rails also contain podcasts, shorts and repeated promotions. Only these
+    // candidates can proceed to the exact PBS type check. Never follow a feed-supplied API URL.
+    internal static Dictionary<string, Listing> ReadListings(JsonElement feed, Show show, DateTimeOffset now)
     {
-        foreach (var row in feed.GetProperty("collections").GetProperty("episodes").GetProperty("content").EnumerateArray())
+        var collections = feed.GetProperty("collections");
+        var series = ReadSeries(feed, show);
+        var listings = new Dictionary<string, Listing>();
+        foreach (var key in new[] { "episodes", "promoted_content", "clips" })
         {
-            if (row.GetProperty("id").GetString() != episode.MediaId)
+            if (key != "episodes" && !collections.TryGetProperty(key, out _))
                 continue;
+            foreach (var row in collections.GetProperty(key).GetProperty("content").EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object || Text(row, "content_type") != "video"
+                    || Text(row, "video_type") != "Episode" || !HasType(row, "is_movie", JsonValueKind.False)
+                    || !HasType(row, "program", JsonValueKind.Object)
+                    || Text(row.GetProperty("program"), "slug") != show.Slug
+                    || Text(row, "id") is not { } id || !ValidId(id) || listings.ContainsKey(id)
+                    || Text(row, "title")?.Trim() is not { Length: > 0 and <= 256 } title
+                    || !HasType(row, "duration", JsonValueKind.Number)
+                    || !row.GetProperty("duration").TryGetInt32(out var seconds) || seconds is <= 0 or > 7200
+                    || !row.TryGetProperty("expire_date", out var end)
+                    || !HasType(row, "drm", JsonValueKind.Object)
+                    || !Clear(row.GetProperty("drm")) || !IsRedirect(Text(row, "URI")))
+                    continue;
 
-            var title = row.GetProperty("title").GetString();
-            var uri = row.GetProperty("URI").GetString();
-            if (row.GetProperty("program").GetProperty("slug").GetString() != show.Slug
-                || row.GetProperty("content_type").GetString() != "video"
-                || row.GetProperty("video_type").GetString() != "Episode"
-                || row.GetProperty("is_movie").ValueKind != JsonValueKind.False
-                || string.IsNullOrWhiteSpace(title) || title.Length > 256
-                || !row.GetProperty("duration").TryGetInt32(out var seconds) || seconds is <= 0 or > 7200
-                || !row.TryGetProperty("expire_date", out var end) || end.ValueKind != JsonValueKind.String
-                || !end.TryGetDateTimeOffset(out var expires)
-                || !row.TryGetProperty("drm", out var drm) || drm.ValueKind != JsonValueKind.Object
-                || !drm.TryGetProperty("fairplay_license", out _) || !drm.TryGetProperty("widevine_license", out _)
-                || drm.EnumerateObject().Any(p => p.Value.ValueKind != JsonValueKind.Null)
-                || !IsRedirect(uri))
-                return null;
-
-            var image = Image(row, "mezzanine", "video-assets");
-            var mp4 = Text(row, "mp4");
-            var listing = new Listing(title, seconds, expires, image, Description(row), uri,
-                IsRedirect(mp4) ? mp4 : null, ReadSeries(feed, show));
-            return listing.Available(now) ? listing : null;
+                // PBS uses an explicit null for some currently listed episodes. They can
+                // stream after revalidation but have no known offline availability window.
+                var expires = now.AddHours(12);
+                if (end.ValueKind != JsonValueKind.Null &&
+                    (end.ValueKind != JsonValueKind.String || !end.TryGetDateTimeOffset(out expires)))
+                    continue;
+                var mp4 = Text(row, "mp4");
+                var listing = new Listing(title, seconds, expires, Image(row, "mezzanine", "video-assets"),
+                    Description(row), Text(row, "URI"), end.ValueKind != JsonValueKind.Null && IsRedirect(mp4) ? mp4 : null, series);
+                if (listing.Available(now))
+                    listings.Add(id, listing);
+            }
         }
-
-        return null;
+        return listings;
     }
 
+    private static bool Clear(JsonElement drm) =>
+        drm.TryGetProperty("fairplay_license", out _) && drm.TryGetProperty("widevine_license", out _)
+        && drm.EnumerateObject().All(p => p.Value.ValueKind == JsonValueKind.Null);
+
+    internal static async Task<Dictionary<string, Listing>> CurrentListings(Show show, CancellationToken token)
+    {
+        using var feed = await ProgramFeed(show, token);
+        if (ReadSeries(feed.RootElement, show) is null)
+            throw new InvalidDataException("PBS program identity changed.");
+        return ReadListings(feed.RootElement, show, DateTimeOffset.UtcNow);
+    }
+
+    // Recheck the same media ID and the current PBS listing at playback time.
     private static async Task<Listing?> GetListing(Show show, Episode episode, CancellationToken token)
     {
-        using var json = await ProgramFeed(show, token);
-        return ReadListing(json.RootElement, show, episode, DateTimeOffset.UtcNow);
-    }
-
-    internal static async Task<Listing?> ConfirmEpisode(Show show, Episode episode, CancellationToken token)
-    {
-        // The REST Episode bucket can contain podcasts or shorts. Check the exact type by media ID.
-        var listing = await GetListing(show, episode, token);
-        if (listing is null)
+        if (episode.Info is null)
             return null;
-
-        var query = $$"""
-            query VideoTypes {
-                v0: getVideoByTpMediaId(tpMediaId: "{{episode.MediaId}}") {
-                    videoType mediaManagerAsset { legacy_tp_media_id season_number episode_number }
-                }
-            }
-            """;
-        using var response = await Client.PostAsJsonAsync("https://graph.services.pbskids.org/graphql", new { query }, token);
-        response.EnsureSuccessStatusCode();
-        using var result = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
-        return MatchesEpisode(result.RootElement, show, episode) ? listing : null;
-    }
-
-    internal static bool MatchesEpisode(JsonElement result, Show show, Episode episode)
-    {
-        // A failed lookup is not evidence of removal. The sync task keeps still-valid files on error.
-        if (result.TryGetProperty("errors", out _)
-            || !result.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("v0", out var video))
-            throw new InvalidDataException("The episode metadata lookup failed.");
-
-        if (video.ValueKind != JsonValueKind.Object
-            || !video.TryGetProperty("mediaManagerAsset", out var asset) || asset.ValueKind != JsonValueKind.Object)
-            return false;
-
-        return video.GetProperty("videoType").GetString() == "fullEpisode"
-            && asset.GetProperty("legacy_tp_media_id").GetString() == episode.MediaId
-            && asset.GetProperty("season_number").ValueKind == JsonValueKind.Number
-            && asset.GetProperty("season_number").GetInt32() == show.Season
-            && asset.GetProperty("episode_number").ValueKind == JsonValueKind.Number
-            && asset.GetProperty("episode_number").GetInt32() == episode.Number;
+        var listings = await CurrentListings(show, token);
+        return listings.GetValueOrDefault(episode.MediaId);
     }
 
     internal static bool AllowedTarget(Uri url, string extension) =>

@@ -5,18 +5,52 @@ namespace PeabeeessKids;
 
 internal sealed record SavedEpisode(string Path, long Size, Listing Listing);
 
-// Only fixed catalog IDs are used as file names. No redirects or stream URLs go into the sidecar.
+// Only validated catalog IDs are used as file names. No redirects or stream URLs go into the sidecar.
 internal sealed class EpisodeStore(string root, bool customFolder = false)
 {
     private const long Limit = 768L * 1024 * 1024;
     private sealed record Details(string Title, int Seconds, DateTimeOffset Expires, long Size,
-        string? Overview = null, string? SeriesOverview = null);
+        string? Overview = null, string? SeriesOverview = null, string? Slug = null, string? SeriesTitle = null,
+        int Season = 0, int Number = 0);
 
     internal bool Accessible => !customFolder || OfflineStorage.IsMounted(root);
     internal long Revision => Directory.Exists(root) ? Directory.GetLastWriteTimeUtc(root).Ticks : 0;
 
     private string Movie(Episode episode) => Path.Combine(root, episode.Id + ".mp4");
     private string Info(Episode episode) => Path.Combine(root, episode.Id + ".json");
+    internal bool HasCopy(Episode episode) => File.Exists(Movie(episode)) && File.Exists(Info(episode));
+
+    // A missing catalog cache must not make an authorized offline copy unreachable.
+    internal IEnumerable<Show> SavedSeasons()
+    {
+        if (!Accessible || !Directory.Exists(root))
+            yield break;
+        foreach (var file in Directory.EnumerateFiles(root, "peabeeess-*.json"))
+        {
+            var id = Path.GetFileNameWithoutExtension(file)["peabeeess-".Length..];
+            if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[0-9]{1,20}\z"))
+                continue;
+            Details? info;
+            try
+            {
+                info = JsonSerializer.Deserialize<Details>(File.ReadAllText(file));
+            }
+            catch (Exception ex) when (ex is IOException or JsonException)
+            {
+                continue;
+            }
+            if (info is null || !HasCopy(new Episode(id, 0)))
+                continue;
+            if (info.Slug is { } slug && System.Text.RegularExpressions.Regex.IsMatch(slug, @"\A[a-zA-Z0-9_-]{1,128}\z")
+                && info.SeriesTitle is { Length: > 0 and <= 256 } title && info.Season is >= 0 and <= 9999)
+                yield return new Show(slug, title, info.Season, [new(id, info.Number)]);
+            // Original versions saved only these two media IDs and omitted series identity.
+            else if (id == "2065627471")
+                yield return new Show("wild-kratts", "Wild Kratts", 1, [new(id, 26)]);
+            else if (id == "3097350011")
+                yield return new Show("sesame-street", "Sesame Street", 54, [new(id, 14)]);
+        }
+    }
 
     private string Art(Episode episode, string kind) => Path.Combine(root, $"{episode.Id}-{kind}");
     internal bool OwnsImage(string? path) => path is not null && Path.GetDirectoryName(path) == root;
@@ -81,7 +115,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
 
     // Older sidecars contain only playback data. A successful sync can fill the gaps
     // without replacing the MP4 or extending its availability.
-    internal async Task RefreshDescriptions(Episode episode, SavedEpisode saved, Listing listing, CancellationToken token)
+    internal async Task RefreshDescriptions(Episode episode, SavedEpisode saved, Listing listing, CancellationToken token, Show? show = null)
     {
         var previous = saved.Listing;
         var overview = listing.Overview ?? previous.Overview;
@@ -89,7 +123,8 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         if (overview == previous.Overview && series == previous.Series?.Overview)
             return;
 
-        var details = new Details(previous.Title, previous.Seconds, previous.Expires, saved.Size, overview, series);
+        var details = new Details(previous.Title, previous.Seconds, previous.Expires, saved.Size, overview, series,
+            show?.Slug, show?.Title, show?.Season ?? 0, episode.Number);
         var temp = Info(episode) + ".partial";
         try
         {
@@ -135,7 +170,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         }
     }
 
-    internal async Task Save(Episode episode, Listing listing, HttpResponseMessage response, CancellationToken token)
+    internal async Task Save(Episode episode, Listing listing, HttpResponseMessage response, CancellationToken token, Show? show = null)
     {
         var headers = response.Content.Headers;
         if (!listing.Available(DateTimeOffset.UtcNow) || response.StatusCode != HttpStatusCode.OK
@@ -169,7 +204,8 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
                     throw new InvalidDataException("Incomplete MP4 response.");
             }
 
-            var details = new Details(listing.Title, listing.Seconds, listing.Expires, size, listing.Overview, listing.Series?.Overview);
+            var details = new Details(listing.Title, listing.Seconds, listing.Expires, size, listing.Overview,
+                listing.Series?.Overview, show?.Slug, show?.Title, show?.Season ?? 0, episode.Number);
             await File.WriteAllTextAsync(meta, JsonSerializer.Serialize(details), token);
             token.ThrowIfCancellationRequested();
             if (!listing.Available(DateTimeOffset.UtcNow))

@@ -2,7 +2,11 @@ using System.Text.Json.Serialization;
 using System.Xml.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Channels;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Channels;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
@@ -32,7 +36,17 @@ public sealed class Settings : BasePluginConfiguration
     internal string Destination => string.IsNullOrEmpty(OfflineFolder) ? DefaultOfflineFolder : OfflineFolder;
 
     [XmlIgnore]
-    public Dictionary<string, string> AvailableSeries => Catalog.Shows.ToDictionary(s => s.Slug, s => s.Title);
+    public Dictionary<string, string> AvailableSeries
+    {
+        get
+        {
+            var series = Catalog.Shows.Where(s => s.Episodes.Any(e => Catalog.Listed(e) || Plugin.Instance?.Store.HasCopy(e) == true))
+                .DistinctBy(s => s.Slug).ToDictionary(s => s.Slug, s => s.Title);
+            foreach (var slug in OfflineSeries ?? [])
+                series.TryAdd(slug, slug);
+            return series;
+        }
+    }
 
     internal bool Selected(Show show, IReadOnlySet<string>? favorites = null) => EnableChannel &&
         (OfflineSeries?.Contains(show.Slug) == true ||
@@ -69,6 +83,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
         _favorites = new SeriesFavorites(library, users, userData);
         DefaultFolder = Path.Combine(paths.DataPath, "peabeeess-kids", "offline");
         Instance = this;
+        Catalog.Initialize(Path.GetDirectoryName(DefaultFolder)!, Store);
         _userData.UserDataSaved += OnUserDataSaved;
     }
 
@@ -205,16 +220,55 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     }
 }
 
-public sealed class OfflineTask : IScheduledTask
+public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
 {
+    private long _indexed;
+
     public string Key => "PeabeeessKidsOffline";
     public string Name => "Sync offline series";
     public string Category => "Peabeeess Kids";
-    public string Description => "Sync selected series and users’ favorites using the configured download retention policy.";
+    public string Description => "Refresh the PBS KIDS catalog and sync selected series and users’ favorites.";
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
         [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(6).Ticks },
          new() { Type = TaskTriggerInfoType.StartupTrigger }];
+
+    // Jellyfin creates search entries and links seasons to episodes as folders are
+    // first visited. Populate just our channel once per snapshot, without resolving media.
+    private async Task IndexFolders(IProgress<double> progress, CancellationToken token)
+    {
+        var revision = Catalog.Revision;
+        if (revision == 0 || revision == _indexed || !Plugin.Enabled)
+            return;
+
+        var all = await channels.GetChannelsInternalAsync(new ChannelQuery());
+        var channel = all.Items.SingleOrDefault(c => c.Name == Catalog.ChannelName);
+        if (channel is null)
+            return;
+
+        var ignored = new Progress<double>();
+        async Task<IReadOnlyList<BaseItem>> Children(BaseItem parent)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Plugin.Enabled)
+                return [];
+            var result = await channels.GetChannelItemsInternal(new InternalItemsQuery
+            {
+                ChannelIds = [channel.Id], ParentId = parent.Id, EnableTotalRecordCount = false
+            }, ignored, token);
+            return result.Items;
+        }
+
+        var shows = (await Children(channel)).OfType<Series>().ToArray();
+        foreach (var (index, show) in shows.Index())
+        {
+            foreach (var season in (await Children(show)).OfType<Season>())
+                await Children(season);
+            progress.Report(70 + 10.0 * (index + 1) / shows.Length);
+        }
+        if (Plugin.Enabled && shows.Length > 0)
+            _indexed = revision;
+    }
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
@@ -224,45 +278,75 @@ public sealed class OfflineTask : IScheduledTask
         // Re-read Jellyfin's saved favorites even when the server missed a change event.
         plugin.InvalidateFavorites();
         var failures = new List<Exception>();
+        var deferDownloads = false;
         var episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
         // Apply the same retention rules before a folder move, even if the copy fails.
         if (plugin.Configuration.MoveFrom is not null)
         {
             foreach (var (show, episode) in episodes)
             {
-                if (plugin.Saved(show, episode) is null)
+                if (plugin.Store.HasCopy(episode) && plugin.Saved(show, episode) is null)
                     plugin.Remove(episode);
             }
         }
         await plugin.ApplyFolderAsync(episodes.Select(e => e.Episode).ToArray(), cancellationToken);
+        try
+        {
+            await Catalog.Refresh(plugin, progress, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && Catalog.ProviderError(ex))
+        {
+            deferDownloads = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests };
+            failures.Add(new IOException(ex is InvalidDataException ? ex.Message :
+                $"PBS KIDS catalog refresh failed ({ex.GetType().Name}). Using cached listings."));
+        }
+        try
+        {
+            await IndexFolders(progress, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            failures.Add(new IOException($"Jellyfin folder indexing failed ({ex.GetType().Name})."));
+        }
+        episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
+        var listings = new Dictionary<string, Task<Dictionary<string, Listing>>>();
         foreach (var (index, (show, episode)) in episodes.Index())
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var saved = plugin.Saved(show, episode);
-                if (saved is null)
+                if (saved is null && plugin.Store.HasCopy(episode))
                     plugin.Remove(episode);
                 // No listing or media request is needed for a retained local copy.
-                if ((saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
-                    await Sync(plugin, show, episode, cancellationToken);
+                if (!deferDownloads && Catalog.Confirmed(show) &&
+                    (saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
+                {
+                    Listing? listing = null;
+                    if (Catalog.Listed(episode))
+                    {
+                        if (!listings.TryGetValue(show.Slug, out var request))
+                            listings[show.Slug] = request = Catalog.CurrentListings(show, cancellationToken);
+                        listing = (await request).GetValueOrDefault(episode.MediaId);
+                    }
+                    await Sync(plugin, show, episode, listing, cancellationToken);
+                }
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
-                ex is IOException or HttpRequestException or InvalidDataException or OperationCanceledException
-                    or System.Text.Json.JsonException or UnauthorizedAccessException)
+                (Catalog.ProviderError(ex) || ex is HttpRequestException or OperationCanceledException or UnauthorizedAccessException))
             {
                 // Do not record media links in the task log. Keep an unexpired copy on a transient outage.
+                deferDownloads |= ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests };
                 failures.Add(new IOException($"Offline sync failed for {show.Title} ({ex.GetType().Name})."));
             }
-            progress.Report(100.0 * (index + 1) / episodes.Length);
+            progress.Report(80 + 20.0 * (index + 1) / episodes.Length);
         }
         if (failures.Count != 0)
             throw new AggregateException(failures);
     }
 
-    private static async Task Sync(Plugin plugin, Show show, Episode episode, CancellationToken token)
+    private static async Task Sync(Plugin plugin, Show show, Episode episode, Listing? listing, CancellationToken token)
     {
-        var listing = await Catalog.ConfirmEpisode(show, episode, token);
         // An administrator can enable retention while the listing request is in flight.
         var saved = plugin.Saved(show, episode);
         if (saved is not null && plugin.Configuration.KeepAfterExpiry)
@@ -274,7 +358,7 @@ public sealed class OfflineTask : IScheduledTask
         }
         if (saved is not null && saved.Listing.Expires <= listing.Expires)
         {
-            await plugin.Store.RefreshDescriptions(episode, saved, listing, token);
+            await plugin.Store.RefreshDescriptions(episode, saved, listing, token, show);
         }
         else
         {
@@ -282,7 +366,7 @@ public sealed class OfflineTask : IScheduledTask
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromMinutes(15));
             using var response = await Catalog.OpenDownload(listing, timeout.Token);
-            await plugin.Store.Save(episode, listing, response, timeout.Token);
+            await plugin.Store.Save(episode, listing, response, timeout.Token, show);
             plugin.InvalidateSource(episode);
         }
         await plugin.Store.CacheArtwork(episode, listing, token);

@@ -162,7 +162,11 @@ def exercise(browser, base, server, repo, baseline, candidate):
     saved = configure(page, admin)
     update(page, admin, repo, candidate[0])
     admin = activate(page, candidate)
-    assert admin.api(CONFIG) == saved
+    # AvailableSeries is a computed catalog view. Only persisted choices should stay identical.
+    current = admin.api(CONFIG)
+    for field in ("EnableChannel", "KeepAfterExpiry", "OfflineSeries", "FavoriteUserIds",
+                  "OfflineFolder", "ActiveOfflineFolder", "DefaultOfflineFolder"):
+        assert current[field] == saved[field], field
     page = dashboard()
     form = settings(page)
     assert form.locator("#enableKids").is_checked() and form.locator("#kidsKeepAfterExpiry").is_checked()
@@ -179,7 +183,8 @@ def run(first, second):
         assert tuple(map(int, baseline[0].split("."))) < tuple(map(int, candidate[0].split(".")))
         (repo / "current").write_text("v" + baseline[0])
         # Only Jellyfin Web is exposed to the host, on a random loopback port.
-        origin = docker("run", "-d", "--rm", "-p", "127.0.0.1::8096", "-v", f"{repo}:/repo:ro",
+        # Keep the release check independent of the live PBS feeds after channel enablement.
+        origin = docker("run", "-d", "--rm", "--dns", "127.0.0.1", "-p", "127.0.0.1::8096", "-v", f"{repo}:/repo:ro",
                         "-w", "/repo", "python:3.13-alpine", "python", "-c", HOST)
         stack.callback(docker, "stop", origin)
         base = "http://" + docker("port", origin, "8096/tcp")

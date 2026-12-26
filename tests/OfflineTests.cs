@@ -8,7 +8,9 @@ using Xunit;
 
 public class OfflineTests
 {
-    private static readonly Episode Item = Catalog.Shows[0].Episodes[0];
+    private static readonly Episode Item = new("2065627471", 26);
+    private static readonly Show First = new("wild-kratts", "Wild Kratts", 1, [Item]);
+    private static readonly Show Second = new("sesame-street", "Sesame Street", 54, [new("3097350011", 14)]);
 
     [Fact]
     public void DefaultInstallDoesNotContactProvidersOrSaveEpisodes()
@@ -19,18 +21,18 @@ public class OfflineTests
         Assert.Empty(settings.OfflineSeries);
         Assert.Empty(settings.FavoriteUserIds);
         Assert.False(new KidsChannel().IsEnabledFor("viewer"));
-        Assert.Equal(["wild-kratts", "sesame-street"], settings.AvailableSeries.Keys);
+        Assert.Empty(settings.AvailableSeries);
         settings.EnableChannel = true;
         settings.OfflineSeries = ["wild-kratts"];
-        Assert.True(settings.Selected(Catalog.Shows[0]));
-        Assert.False(settings.Selected(Catalog.Shows[1]));
+        Assert.True(settings.Selected(First));
+        Assert.False(settings.Selected(Second));
     }
 
     [Fact]
     public void ManualSelectionsAndFavoriteSeriesAreIndependent()
     {
-        var first = Catalog.Shows[0];
-        var second = Catalog.Shows[1];
+        var first = First;
+        var second = Second;
         var settings = new Settings { EnableChannel = true, OfflineSeries = [first.Slug] };
         var favorites = new HashSet<string> { second.SeriesId };
         Assert.False(settings.Selected(second, favorites));
@@ -172,7 +174,7 @@ public class OfflineTests
             @object = new { content_type = type, slug, title, images = new { poster_2x3 = poster },
                 description = " Full description ", short_description = "Short" }
         });
-        var metadata = Catalog.ReadSeries(feed, Catalog.Shows[0]);
+        var metadata = Catalog.ReadSeries(feed, First);
         Assert.Equal(accepted ? new SeriesMetadata(poster, "Full description") : null, metadata);
     }
 
@@ -190,7 +192,7 @@ public class OfflineTests
             @object = new { content_type = "program", slug = "wild-kratts", title = "Wild Kratts",
                 images = new { poster_2x3 = poster }, description = " ", short_description = "Summary" }
         });
-        Assert.Equal(new SeriesMetadata(null, "Summary"), Catalog.ReadSeries(feed, Catalog.Shows[0]));
+        Assert.Equal(new SeriesMetadata(null, "Summary"), Catalog.ReadSeries(feed, First));
     }
 
     [Fact]
@@ -229,16 +231,16 @@ public class OfflineTests
     [Fact]
     public void GraphErrorsAreDifferentFromRemovedEpisodes()
     {
-        var show = Catalog.Shows[0];
+        var show = First;
         var error = JsonSerializer.SerializeToElement(new { errors = new[] { "timeout" } });
         var gone = JsonSerializer.SerializeToElement(new { data = new { v0 = (string?)null } });
-        Assert.Throws<InvalidDataException>(() => Catalog.MatchesEpisode(error, show, Item));
-        Assert.False(Catalog.MatchesEpisode(gone, show, Item));
+        Assert.Throws<InvalidDataException>(() => Catalog.ReadNumber(error, "v0", Item.MediaId));
+        Assert.Null(Catalog.ReadNumber(gone, "v0", Item.MediaId));
         var asset = new { legacy_tp_media_id = Item.MediaId, season_number = show.Season, episode_number = Item.Number };
         var record = new { videoType = "fullEpisode", mediaManagerAsset = asset };
         var match = JsonSerializer.SerializeToElement(new { data = new { v0 = record } });
-        Assert.True(Catalog.MatchesEpisode(match, show, Item));
-        Assert.False(Catalog.MatchesEpisode(match, show, Item with { Number = 100 }));
+        Assert.Equal((show.Season, Item.Number), Catalog.ReadNumber(match, "v0", Item.MediaId));
+        Assert.Null(Catalog.ReadNumber(match, "v0", "999"));
     }
 
     [Theory]
@@ -249,13 +251,13 @@ public class OfflineTests
     [InlineData("drm", false)]
     [InlineData("no-drm-info", false)]
     [InlineData("expired", false)]
-    [InlineData("unknown-expiry", false)]
+    [InlineData("unknown-expiry", true)]
     [InlineData("near-expiry", false)]
     [InlineData("clip", false)]
     [InlineData("other-host", false)]
     public void PlaybackRequiresMatchingPublicEpisode(string scenario, bool available)
     {
-        var show = Catalog.Shows[0];
+        var show = First;
         var now = DateTimeOffset.UtcNow;
         var row = new
         {
@@ -275,13 +277,13 @@ public class OfflineTests
                 "https://urs.pbs.org/redirect/x/p/pbs-kids/"
         };
         var data = JsonSerializer.SerializeToElement(new { collections = new { episodes = new { content = new[] { row } } } });
-        var listing = Catalog.ReadListing(data, show, Item, now);
+        var listing = Catalog.ReadListings(data, show, now).GetValueOrDefault(Item.MediaId);
         Assert.Equal(available, listing is not null);
         if (available)
         {
             Assert.Equal("Full", listing!.Overview);
             Assert.Equal("https://image.pbs.org/video-assets/file-name.png", listing.Image);
         }
-        Assert.Equal(available && scenario != "no-download", listing?.Download is not null);
+        Assert.Equal(available && scenario is not ("no-download" or "unknown-expiry"), listing?.Download is not null);
     }
 }

@@ -30,7 +30,7 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
     public string Name => ChannelName;
     internal static string ChannelName => Catalog.ChannelName;
     public string Description => "Browse available episodes by series and season.";
-    public string DataVersion => $"3-{Plugin.Instance?.Configuration.KeepAfterExpiry}-{Plugin.Instance?.Store.Revision}";
+    public string DataVersion => $"4-{Catalog.Revision}-{Plugin.Instance?.Configuration.KeepAfterExpiry}-{Plugin.Instance?.Store.Revision}";
     public string HomePageUrl => string.Empty;
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
     public bool IsEnabledFor(string userId) => Plugin.Enabled;
@@ -55,15 +55,20 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
         var items = new List<ChannelItemInfo>();
         if (Plugin.Enabled)
         {
+            var seen = new HashSet<string>();
             foreach (var show in Catalog.Shows)
             {
                 if (string.IsNullOrEmpty(query.FolderId) || query.FolderId == show.SeriesId)
                 {
+                    if (seen.Contains(show.SeriesId) || !show.Episodes.Any(e => Catalog.Listed(e) || Plugin.Instance?.Saved(show, e) is not null))
+                        continue;
+                    if (string.IsNullOrEmpty(query.FolderId))
+                        seen.Add(show.SeriesId);
                     var metadata = Plugin.Instance?.SavedSeries(show) ?? await Catalog.GetSeries(show, cancellationToken);
                     items.Add(query.FolderId == show.SeriesId
                         ? new ChannelItemInfo
                         {
-                            Id = show.SeasonId, SeriesName = show.Title, Name = $"Season {show.Season}",
+                            Id = show.SeasonId, SeriesName = show.Title, Name = show.Season == 0 ? "Specials" : $"Season {show.Season}",
                             Type = ChannelItemType.Folder, FolderType = ChannelFolderType.Season,
                             IndexNumber = show.Season, ImageUrl = metadata?.Poster
                         }
@@ -78,7 +83,7 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
                     foreach (var episode in show.Episodes)
                     {
                         var saved = Plugin.Instance?.Saved(show, episode);
-                        var listing = saved?.Listing ?? await Catalog.ConfirmEpisode(show, episode, cancellationToken);
+                        var listing = saved?.Listing ?? await Catalog.GetEpisode(show, episode, cancellationToken);
                         if (listing is null)
                             continue;
 
@@ -87,7 +92,7 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
                             Id = episode.Id, Name = listing.Title, SeriesName = show.Title,
                             Type = ChannelItemType.Media, MediaType = ChannelMediaType.Video,
                             ContentType = ChannelMediaContentType.Episode, ParentIndexNumber = show.Season,
-                            IndexNumber = episode.Number, RunTimeTicks = listing.Duration,
+                            IndexNumber = episode.Number > 0 ? episode.Number : null, RunTimeTicks = listing.Duration,
                             ImageUrl = listing.Image, Overview = listing.Overview,
                             MediaSources = [new MediaSourceInfo { Type = MediaSourceType.Placeholder }]
                         });
@@ -190,13 +195,13 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
     }
 }
 
-internal sealed record Show(string Slug, string Title, int Season, Episode[] Episodes)
+internal sealed record Show(string Slug, string Title, int Season, Episode[] Episodes, SeriesMetadata? Metadata = null)
 {
     public string SeriesId => "peabeeess-" + Slug;
     public string SeasonId => $"{SeriesId}-s{Season}";
 }
 
-internal sealed record Episode(string MediaId, int Number)
+internal sealed record Episode(string MediaId, int Number, Listing? Info = null)
 {
     public string Id => "peabeeess-" + MediaId;
 }

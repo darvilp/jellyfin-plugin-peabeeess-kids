@@ -13,6 +13,12 @@ internal static class Catalog
     private const string Root = "/fixtures";
     internal const string ChannelName = "PBS KIDS (fixtures)";
     internal static bool EnabledByDefault => true;
+    internal static long Revision => 0;
+    internal static bool Listed(Episode episode) => true;
+    internal static bool Confirmed(Show show) => true;
+    internal static void Initialize(string folder, EpisodeStore store) { }
+    internal static Task Refresh(Plugin plugin, IProgress<double> progress, CancellationToken token) => Task.CompletedTask;
+    internal static bool ProviderError(Exception ex) => ex is IOException or InvalidDataException;
     internal static ImageType[] ChannelImages => [ImageType.Primary];
 
     private static readonly (string Id, string Title, int Number, string Type)[] Rows =
@@ -48,10 +54,19 @@ internal static class Catalog
     internal static Task<byte[]> ImageBytes(string path, CancellationToken token) =>
         File.ReadAllBytesAsync(path, token);
 
-    internal static Task<Listing?> ConfirmEpisode(Show show, Episode episode, CancellationToken token) =>
+    internal static Task<Listing?> GetEpisode(Show show, Episode episode, CancellationToken token) =>
         Task.FromResult<Listing?>(File.Exists($"{Root}/{show.Slug}.unlisted") ? null :
             new(Rows.First(r => r.Id == episode.MediaId).Title, 360, DateTimeOffset.UtcNow.AddDays(1),
             $"{Root}/{show.Slug}.png", "Six-minute synthetic playback test.", Download: episode.Id + ".mp4", Series: Series(show)));
+
+    internal static async Task<Dictionary<string, Listing>> CurrentListings(Show show, CancellationToken token)
+    {
+        var listings = new Dictionary<string, Listing>();
+        foreach (var episode in show.Episodes)
+            if (await GetEpisode(show, episode, token) is { } listing)
+                listings.Add(episode.MediaId, listing);
+        return listings;
+    }
 
     private static readonly HttpClient Origin = new(new HttpClientHandler { AllowAutoRedirect = false })
     {

@@ -6,7 +6,7 @@ using Xunit;
 public sealed class StorageTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory();
-    private static readonly Episode Episode = Catalog.Shows[0].Episodes[0];
+    private static readonly Episode Episode = new("2065627471", 26);
 
     public void Dispose() => _root.Delete(true);
 

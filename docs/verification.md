@@ -38,7 +38,25 @@ The new primary channel is named PBS KIDS. This replaces the former streaming-te
 
 The harness rotated the playlist for Many Moons and removed the playlist for High Tide. Immediately afterward, PlaybackInfo still advertised both previous URLs. Restarting the same container preserved the tile and all eight child IDs and the favorite. The new Many Moons URL decoded successfully. High Tide remained in the listing and returned zero playback sources. This demonstrates stale positive results. The five-minute interval comes from source inspection. This test changed synthetic URLs only. No timed cache expiry or rotation of a live URL was tested.
 
-## Public streaming check
+## Full-episode catalog
+
+The December 26, 2026 scan of PBS KIDS took 99 seconds. All 70 program and collection entries were checked. The resulting metadata index contained **43 series, 126 season folders and 1,084 unique full-episode media IDs**. These included 154 titles marked ASL. The snapshot contained no HLS or download redirects. These numbers describe one scan of a rotating catalog. They do not establish that every video will play. The Curious George feed, for example, marked all 25 listings as protected and none were indexed.
+
+An initial API traversal found only 867 episodes while Jellyfin was linking newly created items. A second pass found all 1,084. The sync task now visits the channel folders through Jellyfin's own manager in advance. In a separate fresh server with the saved index, that step took 17 seconds. A non-admin viewer found Caracal-Minton in recursive Items search before browsing. A profile without channel access received neither the search hit nor the channel. The first API traversal then matched every season, title and episode number. All 1,084 episode IDs survived restart.
+
+In a fresh Jellyfin Web session, enabling the channel with no downloads selected populated the administrator's list with 43 series. Filtering for Wild Kratts, checking it and filtering for Sesame Street kept the hidden checkbox selected. The selection was cleared before leaving. A non-admin viewer opened My Media → PBS KIDS → series → season and used Play. Each test received four Jellyfin HLS segment responses, displayed a series overview and matching season poster, and returned an episode thumbnail and description.
+
+| Series | Seasons | Sample | Chromium playback |
+| --- | ---: | --- | --- |
+| Wild Kratts | 6 | Polar Bears Don't Dance | 1280 × 720, 63 frames, decoded audio |
+| Sesame Street | 4 | Sesame Street Song Day | 1280 × 720, 63 frames, decoded audio |
+| Odd Squad | 4 | Reindeer Games | 1280 × 720, 63 frames, decoded audio |
+
+Each sample ran for about two seconds. A separate API check showed both the standard and ASL editions of Wild Kratts S5E1 under separate IDs. The 43 series retained their IDs after a restart. Real series downloads were left off during the catalog tests. The independent offline suite tested shared copies, cleanup, moves and playback with local media.
+
+All 55 .NET tests and four packaging tests passed. The installation harness also installed the prior two-show production ZIP, set a custom download folder, retention and one favorite profile, and used **Update Plugins** to install the expanded catalog build. Those choices survived restart. The installation harness uses a local repository and disables external DNS.
+
+## Earlier two-episode streaming check
 
 On December 21, 2026, a fresh Jellyfin 12.4.0 instance exposed two episodes through the native channel. A non-admin viewer used My Media → PBS KIDS → show → season → Play in Web. The browser requested HLS from the local Jellyfin server. Both episodes started without a PBS login or authenticated Media Manager request.
 
@@ -99,7 +117,7 @@ In the independent fixture environment the viewer favorited **Orbit Workshop** a
 
 No Android TV emulator or physical TV was available. Use a disposable instance and an authorized private connection from the TV. The harness's loopback address is local to its host. Record the TV model and Jellyfin client version.
 
-1. As viewer, find the tile and use the D-pad to open Orbit Workshop → Season 1 → Many Moons. Check playback, seek and Back.
+1. Wait for **Sync offline series** to finish. As viewer, use the D-pad to open **PBS KIDS → a series with multiple seasons → a season → an episode**. Check playback, seek and Back. On a separate local test build use Orbit Workshop → Season 1 → Many Moons.
 2. Favorite the episode, stop at two minutes and reopen it. Check resume, search and Favorites. Repeat with Control TV.
 3. Finish episode one with autoplay on, then off. Check episode two and global versus series Next Up. Check that the last episode stops. Do not assume the standalone app's cap.
 4. Switch to restricted. Confirm the tile, search result and prior playback are inaccessible and the control still plays.
