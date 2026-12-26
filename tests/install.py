@@ -164,12 +164,14 @@ def exercise(browser, base, server, repo, baseline, candidate):
     admin = activate(page, candidate)
     # AvailableSeries is a computed catalog view. Only persisted choices should stay identical.
     current = admin.api(CONFIG)
+    assert current["AslEpisodes"] == saved.get("AslEpisodes", "All")
     for field in ("EnableChannel", "KeepAfterExpiry", "OfflineSeries", "FavoriteUserIds",
                   "OfflineFolder", "ActiveOfflineFolder", "DefaultOfflineFolder"):
         assert current[field] == saved[field], field
     page = dashboard()
     form = settings(page)
     assert form.locator("#enableKids").is_checked() and form.locator("#kidsKeepAfterExpiry").is_checked()
+    assert form.get_by_role("radio", name="All", exact=True).is_checked()
     assert form.locator("#kidsFolder").input_value() == FOLDER
     assert form.locator("#kidsFavoriteUsers label:has(input:checked) span").all_text_contents() == ["setup"]
     print("Web install and Update Plugins passed. Channel, download folder, retention and favorite user preserved.")

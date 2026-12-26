@@ -28,6 +28,18 @@ In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. 
 
 Playback uses the PBS-supplied HLS stream unless a valid server copy is available. Enable offline use only when authorized. **Save and sync** queues the same task that runs at startup and every six hours. Each MP4 has a 768 MiB limit. Episodes without an explicit expiry or a suitable MP4 are streaming only. The server also stores descriptions and tries to save each poster and episode thumbnail. Clients still need access to that server.
 
+### American Sign Language (ASL) episodes
+
+Choose one setting for the whole server and select **Save and sync**.
+
+| Setting | Episodes shown and eligible for new downloads |
+| --- | --- |
+| **All** (default) | Both standard and ASL editions |
+| **None** | Standard editions only |
+| **Only** | ASL editions only |
+
+The plugin recognizes the `(ASL)` suffix in PBS titles. It hides empty shows and seasons. After sync finishes, reopen the channel to refresh any cached view. The admin list still shows all series so you can manage existing selections. Switching modes leaves hidden downloads subject to the same expiration, retention and shared selection rules. Restoring a mode makes eligible copies available again.
+
 ### Download favorite series
 
 1. In **Download favorite series**, check the Jellyfin users whose favorites should trigger downloads. Everyone starts unchecked, including on upgrade. Choose **Save and sync** to include their existing favorites.

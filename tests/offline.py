@@ -79,6 +79,49 @@ def check_sync(admin, action):
     assert result["Status"] == "Completed", result.get("LongErrorMessage")
 
 
+def check_asl(browser, base, passwords, admin, viewer, server, catalog, saved):
+    # One series has a mix of editions. The other is saved solely by a favorite
+    # and has no signed episodes, so the entire series disappears in Only mode.
+    from install import settings
+    page = sign_in(browser, base, "setup", passwords)
+    page.goto(base + "/web/#/dashboard/plugins")
+    form = settings(page)
+    assert form.get_by_role("radio", name="All", exact=True).is_checked()
+    form.locator("input[value=reef]").check()
+
+    def switch(mode):
+        form.get_by_role("radio", name=mode, exact=True).check()
+        check_sync(admin, lambda: form.get_by_role("button", name="Save and sync").click())
+        assert admin.api(CONFIG)["AslEpisodes"] == mode
+
+    season = catalog["Reef Rangers S1"]
+    signed = catalog["Kelp Forest (ASL)"]
+    standard = catalog["High Tide"]
+    switch("Only")
+    assert [e["Id"] for e in viewer.items(parentId=season)] == [signed]
+    assert [s["Name"] for s in viewer.items(parentId=catalog["tile"])] == ["Reef Rangers"]
+    assert source(viewer, signed)[0]["Protocol"] == "File"
+    require_denied(viewer, f"/Items/{standard}/PlaybackInfo", {})
+    switch("Only")  # Re-read favorites after Jellyfin detached the hidden series.
+    stored = set(docker("exec", server, "ls", ROOT).splitlines())
+    assert saved <= stored and "peabeeess-reef-tide.mp4" not in stored, stored
+
+    switch("None")
+    assert [e["Id"] for e in viewer.items(parentId=season)] == [standard]
+    assert not viewer.items(recursive="true", searchTerm="Kelp Forest")
+    assert source(viewer, standard)[0]["Protocol"] == "File"
+    require_denied(viewer, f"/Items/{signed}/PlaybackInfo", {})
+    require_denied(viewer, f"/Videos/{signed}/stream", static="true", mediaSourceId=signed)
+    assert len(docker("exec", server, "ls", ROOT).splitlines()) == len(saved) * 2
+
+    form.locator("input[value=reef]").uncheck()
+    switch("All")
+    assert tree(viewer, catalog["tile"]) == catalog
+    assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
+    page.close()
+    print("ASL modes filtered folders, search, playback and new downloads. Hidden favorite copies survived.")
+
+
 def check_favorites(browser, base, passwords, admin, viewer, server, catalog, saved):
     passwords["family"] = token_urlsafe(18)
     admin.api("/Users/New", {"Name": "family", "Password": passwords["family"]})
@@ -157,6 +200,7 @@ def check_offline(base, server, directory, passwords, channel):
         image = (directory / "fixtures/orbit.png").read_bytes()
         catalog = tree(viewer, channel)
         check_favorites(browser, base, passwords, admin, viewer, server, catalog, saved)
+        check_asl(browser, base, passwords, admin, viewer, server, catalog, saved)
         assert source(viewer, catalog["Many Moons"])[0]["Path"].startswith(ROOT + "/")
         original = {f.name: sha256(f.read_bytes()).digest()
                     for f in (directory / "fixtures").glob("peabeeess-orbit-*.mp4")}

@@ -30,7 +30,14 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
     public string Name => ChannelName;
     internal static string ChannelName => Catalog.ChannelName;
     public string Description => "Browse available episodes by series and season.";
-    public string DataVersion => $"4-{Catalog.Revision}-{Plugin.Instance?.Configuration.KeepAfterExpiry}-{Plugin.Instance?.Store.Revision}";
+    public string DataVersion
+    {
+        get
+        {
+            var settings = Plugin.Instance?.Configuration;
+            return $"5-{Catalog.Revision}-{settings?.ViewRevision}-{settings?.KeepAfterExpiry}-{Plugin.Instance?.Store.Revision}";
+        }
+    }
     public string HomePageUrl => string.Empty;
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
     public bool IsEnabledFor(string userId) => Plugin.Enabled;
@@ -55,12 +62,19 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
         var items = new List<ChannelItemInfo>();
         if (Plugin.Enabled)
         {
+            var mode = Plugin.AslEpisodes;
+            Listing? Visible(Show show, Episode episode)
+            {
+                var listing = Plugin.Instance?.Saved(show, episode)?.Listing ?? Catalog.GetEpisode(show, episode);
+                return listing is not null && mode.Includes(listing.Title) ? listing : null;
+            }
+
             var seen = new HashSet<string>();
             foreach (var show in Catalog.Shows)
             {
                 if (string.IsNullOrEmpty(query.FolderId) || query.FolderId == show.SeriesId)
                 {
-                    if (seen.Contains(show.SeriesId) || !show.Episodes.Any(e => Catalog.Listed(e) || Plugin.Instance?.Saved(show, e) is not null))
+                    if (seen.Contains(show.SeriesId) || !show.Episodes.Any(e => Visible(show, e) is not null))
                         continue;
                     if (string.IsNullOrEmpty(query.FolderId))
                         seen.Add(show.SeriesId);
@@ -82,9 +96,7 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
                 {
                     foreach (var episode in show.Episodes)
                     {
-                        var saved = Plugin.Instance?.Saved(show, episode);
-                        var listing = saved?.Listing ?? await Catalog.GetEpisode(show, episode, cancellationToken);
-                        if (listing is null)
+                        if (Visible(show, episode) is not { } listing)
                             continue;
 
                         items.Add(new ChannelItemInfo
@@ -173,7 +185,11 @@ public sealed class KidsChannel(IMediaEncoder? encoder = null, ILibraryManager? 
             if (episode is null)
                 continue;
 
-            if (Plugin.Instance?.Saved(show, episode) is { } saved && encoder is not null)
+            var saved = Plugin.Instance?.Saved(show, episode);
+            if ((saved?.Listing ?? episode.Info) is not { } listing || !Plugin.AslEpisodes.Includes(listing.Title))
+                return [];
+
+            if (saved is not null && encoder is not null)
             {
                 var source = new MediaSourceInfo
                 {

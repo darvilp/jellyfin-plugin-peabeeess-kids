@@ -12,6 +12,15 @@
                     <input is="emby-checkbox" type="checkbox" id="enableKids" />
                     <span>Enable the PBS KIDS channel</span>
                 </label>
+                <fieldset style="border:0;margin:1.5em 0;padding:0" aria-describedby="kidsAslHelp">
+                    <legend style="padding:0;font-size:1.2em">American Sign Language (ASL) episodes</legend>
+                    <div style="display:flex;gap:1.5em;margin:.75em 0;accent-color:#00a4dc">
+                        <label><input type="radio" name="aslEpisodes" value="All" checked /> All</label>
+                        <label><input type="radio" name="aslEpisodes" value="None" /> None</label>
+                        <label><input type="radio" name="aslEpisodes" value="Only" /> Only</label>
+                    </div>
+                    <div class="fieldDescription" id="kidsAslHelp">Choose All for both editions, None for standard episodes or Only for ASL episodes. This applies to all viewers and new downloads. Hidden copies still follow your retention settings.</div>
+                </fieldset>
                 <h2>Offline downloads</h2>
                 <div class="inputContainer">
                     <div style="display:flex;align-items:end;gap:.5em">
@@ -27,7 +36,7 @@
                     <p id="kidsMove" role="note" hidden></p>
                 </div>
                 <h3>Offline series</h3>
-                <p>Each selected series downloads eligible episodes across all seasons, including new episodes as they appear. A series can use several GB. Episodes without a known expiry are streaming only.</p>
+                <p>This list includes all series. Each selection downloads eligible episodes that match the ASL setting across all seasons, including new episodes as they appear. A series can use several GB. Episodes without a known expiry are streaming only.</p>
                 <p id="kidsCatalog" aria-live="polite"></p>
                 <div class="inputContainer">
                     <label for="kidsFilter">Find a series</label>
@@ -85,6 +94,7 @@
                 });
             });
             const enabled = page.querySelector('#enableKids');
+            const asl = page.querySelector('form').elements.namedItem('aslEpisodes');
             const keep = page.querySelector('#kidsKeepAfterExpiry');
             const shows = page.querySelector('#kidsShows');
             const filter = page.querySelector('#kidsFilter');
@@ -160,6 +170,7 @@
                     browse.hidden = !window.Dashboard?.DirectoryBrowser;
                     browse.disabled = browse.hidden;
                     enabled.checked = options.EnableChannel ?? options.enableChannel;
+                    asl.value = options.AslEpisodes ?? options.aslEpisodes ?? 'All';
                     keep.checked = options.KeepAfterExpiry ?? options.keepAfterExpiry ?? false;
                     const selected = options.OfflineSeries ?? options.offlineSeries ?? [];
                     filter.value = '';
@@ -185,6 +196,7 @@
                 try {
                     await ApiClient.updatePluginConfiguration(pluginId, {
                         EnableChannel: enabled.checked,
+                        AslEpisodes: asl.value,
                         KeepAfterExpiry: keep.checked,
                         OfflineFolder: folder.value.trim(),
                         OfflineSeries: checked(shows),

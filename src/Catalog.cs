@@ -34,8 +34,7 @@ internal static partial class Catalog
 
     internal static bool Listed(Episode episode) => episode.Info?.Available(DateTimeOffset.UtcNow) == true;
 
-    internal static Task<Listing?> GetEpisode(Show show, Episode episode, CancellationToken token) =>
-        Task.FromResult(Listed(episode) ? episode.Info : null);
+    internal static Listing? GetEpisode(Show show, Episode episode) => Listed(episode) ? episode.Info : null;
 
     internal static SeriesMetadata? ReadSeries(JsonElement feed, Show show)
     {
@@ -177,6 +176,7 @@ internal static partial class Catalog
         Show show, Episode episode, IMediaEncoder? encoder, CancellationToken token)
     {
         if (encoder is null || await GetListing(show, episode, token) is not { } listing
+            || !Plugin.AslEpisodes.Includes(listing.Title)
             || await Redirect(listing.Redirect, ".m3u8", token) is not { } url)
             return [];
 

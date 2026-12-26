@@ -25,6 +25,13 @@ internal sealed class ChannelAccess(ILibraryManager library, IUserManager users)
             || item.ChannelId != library.GetNewItemId("Channel " + KidsChannel.ChannelName, typeof(Channel)))
             return;
 
+        // A client may still hold an episode ID while Jellyfin rebuilds the folders.
+        if (item is MediaBrowser.Controller.Entities.TV.Episode && !Plugin.AslEpisodes.Includes(item.Name))
+        {
+            context.Result = new NotFoundResult();
+            return;
+        }
+
         var claim = context.HttpContext.User.FindFirst("Jellyfin-UserId");
         // Web loads public thumbnails with an ordinary img request. Keep the two
         // built-in image reads working without exempting lists or media requests.

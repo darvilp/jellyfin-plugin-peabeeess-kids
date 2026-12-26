@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Xml.Serialization;
+using Jellyfin.Database.Implementations;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Channels;
@@ -10,13 +11,35 @@ using MediaBrowser.Model.Channels;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace PeabeeessKids;
 
+[JsonConverter(typeof(JsonStringEnumConverter<AslMode>))]
+public enum AslMode { All, None, Only }
+
+internal static class AslFilter
+{
+    internal static bool Includes(this AslMode mode, string title)
+    {
+        if (mode == AslMode.All)
+            return true;
+        var signed = title.TrimEnd().EndsWith("(ASL)", StringComparison.OrdinalIgnoreCase);
+        return mode == AslMode.Only ? signed : !signed;
+    }
+}
+
 public sealed class Settings : BasePluginConfiguration
 {
     public bool EnableChannel { get; set; } = Catalog.EnabledByDefault;
+    public AslMode AslEpisodes { get; set; } = AslMode.All;
+
+    // Jellyfin keeps old folder caches even after replacing the indexed items.
+    // Returning to an earlier mode must rebuild those folders too.
+    [JsonIgnore]
+    public long ViewRevision { get; set; }
+
     public bool KeepAfterExpiry { get; set; }
     public string[] OfflineSeries { get; set; } = [];
     public Guid[] FavoriteUserIds { get; set; } = [];
@@ -61,6 +84,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     private HashSet<string>? _favoriteSeries;
     internal static Plugin? Instance { get; private set; }
     internal static bool Enabled => Instance?.Configuration.EnableChannel ?? Catalog.EnabledByDefault;
+    internal static AslMode AslEpisodes => Instance?.Configuration.AslEpisodes ?? AslMode.All;
     private readonly IMemoryCache _cache;
     private readonly Lock _settingsLock = new();
     private bool _moving;
@@ -75,12 +99,13 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     }
 
     public Plugin(IApplicationPaths paths, IXmlSerializer xml, ITaskManager tasks, IMemoryCache cache,
-        ILibraryManager library, IUserManager users, IUserDataManager userData) : base(paths, xml)
+        ILibraryManager library, IUserManager users, IUserDataManager userData,
+        IDbContextFactory<JellyfinDbContext> database) : base(paths, xml)
     {
         _tasks = tasks;
         _cache = cache;
         _userData = userData;
-        _favorites = new SeriesFavorites(library, users, userData);
+        _favorites = new SeriesFavorites(library, users, userData, database);
         DefaultFolder = Path.Combine(paths.DataPath, "peabeeess-kids", "offline");
         Instance = this;
         Catalog.Initialize(Path.GetDirectoryName(DefaultFolder)!, Store);
@@ -141,10 +166,13 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         var next = (Settings)configuration;
+        if (!Enum.IsDefined(next.AslEpisodes))
+            throw new ArgumentException("Select All, None or Only for ASL episodes.");
         next.FavoriteUserIds = (next.FavoriteUserIds ?? []).Where(id => id != Guid.Empty).Distinct().ToArray();
         lock (_settingsLock)
         {
             var current = Configuration;
+            next.ViewRevision = current.ViewRevision + (next.AslEpisodes != current.AslEpisodes ? 1 : 0);
             var destination = OfflineStorage.Normalize(next.OfflineFolder, DefaultFolder);
             if (!OfflineStorage.Same(destination, current.Destination))
             {
@@ -166,7 +194,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                 Configuration = current;
                 throw;
             }
-            if (next.KeepAfterExpiry != current.KeepAfterExpiry)
+            if (next.KeepAfterExpiry != current.KeepAfterExpiry || next.AslEpisodes != current.AslEpisodes)
             {
                 foreach (var episode in Catalog.Shows.SelectMany(show => show.Episodes))
                     InvalidateSource(episode);
@@ -200,6 +228,8 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                     {
                         OfflineFolder = Configuration.OfflineFolder,
                         EnableChannel = Configuration.EnableChannel,
+                        AslEpisodes = Configuration.AslEpisodes,
+                        ViewRevision = Configuration.ViewRevision,
                         KeepAfterExpiry = Configuration.KeepAfterExpiry,
                         OfflineSeries = Configuration.OfflineSeries,
                         FavoriteUserIds = Configuration.FavoriteUserIds
@@ -222,7 +252,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
 
 public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
 {
-    private long _indexed;
+    private (long Catalog, long View) _indexed;
 
     public string Key => "PeabeeessKidsOffline";
     public string Name => "Sync offline series";
@@ -235,10 +265,10 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
 
     // Jellyfin creates search entries and links seasons to episodes as folders are
     // first visited. Populate just our channel once per snapshot, without resolving media.
-    private async Task IndexFolders(IProgress<double> progress, CancellationToken token)
+    private async Task IndexFolders(Plugin plugin, IProgress<double> progress, CancellationToken token)
     {
-        var revision = Catalog.Revision;
-        if (revision == 0 || revision == _indexed || !Plugin.Enabled)
+        var revision = (Catalog: Catalog.Revision, View: plugin.Configuration.ViewRevision);
+        if (revision.Catalog == 0 || revision == _indexed || !Plugin.Enabled)
             return;
 
         var all = await channels.GetChannelsInternalAsync(new ChannelQuery());
@@ -302,7 +332,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
         }
         try
         {
-            await IndexFolders(progress, cancellationToken);
+            await IndexFolders(plugin, progress, cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -320,6 +350,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
                     plugin.Remove(episode);
                 // No listing or media request is needed for a retained local copy.
                 if (!deferDownloads && Catalog.Confirmed(show) &&
+                    (saved is not null || episode.Info is null || Plugin.AslEpisodes.Includes(episode.Info.Title)) &&
                     (saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
                 {
                     Listing? listing = null;
@@ -356,6 +387,8 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
             plugin.Remove(episode);
             return;
         }
+        if (!Plugin.AslEpisodes.Includes(listing.Title))
+            return;
         if (saved is not null && saved.Listing.Expires <= listing.Expires)
         {
             await plugin.Store.RefreshDescriptions(episode, saved, listing, token, show);

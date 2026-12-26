@@ -17,6 +17,7 @@ public class OfflineTests
     {
         var settings = new Settings();
         Assert.False(settings.EnableChannel);
+        Assert.Equal(AslMode.All, settings.AslEpisodes);
         Assert.False(settings.KeepAfterExpiry);
         Assert.Empty(settings.OfflineSeries);
         Assert.Empty(settings.FavoriteUserIds);
@@ -26,6 +27,19 @@ public class OfflineTests
         settings.OfflineSeries = ["wild-kratts"];
         Assert.True(settings.Selected(First));
         Assert.False(settings.Selected(Second));
+    }
+
+    [Theory]
+    [InlineData("Mystery of the North Pole Penguins?", false)]
+    [InlineData("Mystery of the North Pole Penguins? (ASL)", true)]
+    [InlineData("Episode (asl)  ", true)]
+    [InlineData("Learning ASL", false)]
+    [InlineData("ASL in the Classroom", false)]
+    public void OnlyEditionLabelsIdentifySignedEpisodes(string title, bool signed)
+    {
+        Assert.True(AslMode.All.Includes(title));
+        Assert.Equal(signed, AslMode.Only.Includes(title));
+        Assert.Equal(!signed, AslMode.None.Includes(title));
     }
 
     [Fact]

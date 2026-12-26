@@ -162,9 +162,9 @@ def user_state(client, catalog, control):
     assert not set(first) & ids(client.items("/UserItems/Resume", mediaTypes="Video"))
     global_next = ids(client.items("/Shows/NextUp"))
     assert control[1]["Id"] in global_next
-    assert catalog["Kelp Forest"] in ids(client.items("/Shows/NextUp", seriesId=catalog["Reef Rangers"]))
+    assert catalog["Kelp Forest (ASL)"] in ids(client.items("/Shows/NextUp", seriesId=catalog["Reef Rangers"]))
     print("Favorites, 120s resume, completed and per-series Next Up passed.")
-    print("Global Next Up included the control. Channel included:", catalog["Kelp Forest"] in global_next)
+    print("Global Next Up included the control. Channel included:", catalog["Kelp Forest (ASL)"] in global_next)
 
 
 def source(client, item):

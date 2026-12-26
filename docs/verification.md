@@ -24,9 +24,9 @@ The two non-admin accounts both had access to **Control TV**, an ordinary TV lib
 | --- | --- | --- |
 | Tile and browse | Viewer received the channel in Channels and UserViews. Two series, one season each, four episodes. PNG artwork returned at every level. | My Media showed the channel separately from Control TV. Opened Orbit Workshop, Season 1 and both episode listings on a new server. |
 | Playback | PlaybackInfo selected the synthetic HLS. FFmpeg decoded audio and video from the segment returned through Jellyfin's master and media playlists. | Season Play started Many Moons. Seeking near the end worked. Jellyfin transcoded video and copied AAC audio. |
-| Global search | No Orbit Workshop match before browsing. After browsing, both recursive Items and Search Hints found Many Moons for the viewer. The control was searchable after its library scan. | Searching for Workshop found both shows for the viewer and only Control Workshop for the restricted account. |
+| Global search | Startup indexing found Orbit Workshop before browsing. Both recursive Items and Search Hints found Many Moons for the viewer. The control was searchable after its library scan. | Searching for Workshop found both shows for the viewer and only Control Workshop for the restricted account. |
 | Favorites and resume | Both sources appeared in favorites. Playback reports at 120 seconds put both in Resume. Marking them played removed both. The channel favorite survived restart. | Clicking the series heart added and removed a favorite in the offline check. Resume was checked via API. |
-| Next Up | The series-specific query returned Kelp Forest after High Tide. The global query returned the control's second episode and omitted the channel's next episode. | The series page offered Next Up. The global home row showed the control after completion. |
+| Next Up | The series-specific query returned Kelp Forest (ASL) after High Tide. The global query returned the control's second episode and omitted the channel's next episode. | The series page offered Next Up. The global home row showed the control after completion. |
 | Autoplay | Queue construction and episode limits are client decisions. | With default autoplay on, seeking the first episode to six seconds before the end triggered a second PlaybackInfo request and playback of Counting Rings. No cap or end-of-series policy was tested. |
 | Restricted profile | The channel was absent from Channels, UserViews and global search. Standard parent browse returned 401, item lookup and PlaybackInfo returned 404. The channel-specific listing returned 404 with the plugin’s profile check. Both users could fetch the control MP4. | No channel tile or channel search result. Control TV remained visible. |
 
@@ -55,6 +55,22 @@ In a fresh Jellyfin Web session, enabling the channel with no downloads selected
 Each sample ran for about two seconds. A separate API check showed both the standard and ASL editions of Wild Kratts S5E1 under separate IDs. The 43 series retained their IDs after a restart. Real series downloads were left off during the catalog tests. The independent offline suite tested shared copies, cleanup, moves and playback with local media.
 
 All 55 .NET tests and four packaging tests passed. The installation harness also installed the prior two-show production ZIP, set a custom download folder, retention and one favorite profile, and used **Update Plugins** to install the expanded catalog build. Those choices survived restart. The installation harness uses a local repository and disables external DNS.
+
+## ASL setting
+
+On an isolated 12.4.0 server with external DNS disabled, I replayed the saved PBS index above. I refreshed only the snapshot timestamp to avoid a new catalog scan. I changed the setting in Jellyfin Web, waited for sync and compared every folder, episode title and episode number against the snapshot as a non-admin viewer.
+
+| ASL episodes | Series | Season folders | Episodes |
+| --- | ---: | ---: | ---: |
+| All | 43 | 126 | 1,084 |
+| None | 41 | 116 | 930 |
+| Only | 19 | 39 | 154 |
+
+The two filtered sets had no overlapping episode IDs. A request for the excluded Wild Kratts S5E1 edition returned 404 for both details and PlaybackInfo. The viewer checked Season 5 in Web. The server restarted in **Only** mode, and switching back to **All** restored the original IDs and a favorite on a previously hidden show. This check used real catalog metadata without fetching video.
+
+The local offline test exercises the radios, folder and search results, playback access, new downloads and retention. A second sync initially deleted a favorite-only show's copies when the filter hid its whole folder. The test now verifies those copies survive a second sync and normal cleanup still runs after deselection. Local media exercises the ASL label only.
+
+All 60 .NET tests and four packaging tests passed. An upgrade through the local repository from the previous full-catalog build (`1.0.1.0`) to the ASL test build (`1.0.2.0`) defaulted to **All** and preserved the channel, folder, retention and favorite profile. Neither build was released. Android TV and physical TV behavior remain unverified.
 
 ## Earlier two-episode streaming check
 

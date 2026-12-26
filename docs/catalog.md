@@ -4,7 +4,11 @@ The main plugin starts disabled. Synthetic listings and the local origin are com
 
 ## Discovery and refresh
 
-The [indexer](../src/CatalogIndex.cs) reads the spotlight and every program tier on the PBS KIDS home feed. It deduplicates validated slugs and requests `/v2/kidspbsorg/programs/{slug}/` from `content.services.pbskids.org` for up to two programs at once. The [listing parser](../src/Catalog.cs) checks the owning program, media ID, duration, expiry, DRM and HLS redirect. Repeated promotions appear once. The same episode in ASL has its own ID and appears alongside the original edition.
+The [indexer](../src/CatalogIndex.cs) reads the spotlight and every program tier on the PBS KIDS home feed. It deduplicates validated slugs and requests `/v2/kidspbsorg/programs/{slug}/` from `content.services.pbskids.org` for up to two programs at once. The [listing parser](../src/Catalog.cs) checks the owning program, media ID, duration, expiry, DRM and HLS redirect. Repeated promotions appear once. The same episode in ASL has its own ID.
+
+The index keeps both editions. The server-wide ASL setting matches the final `(ASL)` label in a PBS title, ignoring case and trailing whitespace. A title that merely mentions ASL counts as a standard episode. If PBS changes this label, the filter may miss signed editions. Each change invalidates cached sources and queues a folder rebuild, including when switching back to a previous mode. Existing player sessions can continue.
+
+Jellyfin 12.4 temporarily detaches user data when a whole series disappears. For missing PBS KIDS series the plugin reads retained favorites by exact channel external ID through Jellyfin's database context. Only eligible, opted-in users with channel access count. Jellyfin controls how long those records survive. Select a series manually to keep it independently of favorites.
 
 The indexer requests `getVideoByTpMediaId` on `https://graph.services.pbskids.org/graphql` in batches of ten. Only a matching `legacy_tp_media_id` and exact `fullEpisode` type qualify. The field called `mediaManagerAsset` comes from that public query. The separate authenticated Media Manager API is never called. An episode without a season goes under Specials. Missing episode numbers stay blank.
 
