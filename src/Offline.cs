@@ -41,6 +41,13 @@ public sealed class Settings : BasePluginConfiguration
     public long ViewRevision { get; set; }
 
     public bool KeepAfterExpiry { get; set; }
+    public int MaximumCacheMiB { get; set; } = 20480;
+    public int MinimumFreeMiB { get; set; } = 2048;
+    internal StorageLimits Limits => new(MaximumCacheMiB * StorageLimits.MiB, MinimumFreeMiB * StorageLimits.MiB);
+
+    [XmlIgnore]
+    public DownloadStatus? Downloads => Plugin.Instance?.ReadStatus();
+
     public string[] OfflineSeries { get; set; } = [];
     public Guid[] FavoriteUserIds { get; set; } = [];
     public string OfflineFolder { get; set; } = string.Empty;
@@ -93,8 +100,9 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     {
         get
         {
-            var root = Configuration.ActiveOfflineFolder;
-            return new EpisodeStore(root, !OfflineStorage.Same(root, DefaultFolder));
+            var settings = Configuration;
+            var root = settings.ActiveOfflineFolder;
+            return new EpisodeStore(root, !OfflineStorage.Same(root, DefaultFolder), settings.Limits);
         }
     }
 
@@ -113,6 +121,9 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     }
 
     public void Dispose() => _userData.UserDataSaved -= OnUserDataSaved;
+
+    internal DownloadStatus ReadStatus() => DownloadStatus.Read(Store,
+        _tasks.ScheduledTasks.FirstOrDefault(t => t.ScheduledTask is OfflineTask));
 
     private void OnUserDataSaved(object? sender, UserDataSaveEventArgs change)
     {
@@ -166,6 +177,8 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         var next = (Settings)configuration;
+        if (next.MaximumCacheMiB < 0 || next.MinimumFreeMiB < 0)
+            throw new ArgumentException("Storage limits must be nonnegative whole numbers in MiB.");
         if (!Enum.IsDefined(next.AslEpisodes))
             throw new ArgumentException("Select All, None or Only for ASL episodes.");
         next.FavoriteUserIds = (next.FavoriteUserIds ?? []).Where(id => id != Guid.Empty).Distinct().ToArray();
@@ -231,6 +244,8 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                         AslEpisodes = Configuration.AslEpisodes,
                         ViewRevision = Configuration.ViewRevision,
                         KeepAfterExpiry = Configuration.KeepAfterExpiry,
+                        MaximumCacheMiB = Configuration.MaximumCacheMiB,
+                        MinimumFreeMiB = Configuration.MinimumFreeMiB,
                         OfflineSeries = Configuration.OfflineSeries,
                         FavoriteUserIds = Configuration.FavoriteUserIds
                     };
@@ -240,7 +255,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                     foreach (var episode in episodes)
                         InvalidateSource(episode);
                 }
-            }, token);
+            }, token, settings.Limits);
         }
         finally
         {
@@ -340,16 +355,22 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
         }
         episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
         var listings = new Dictionary<string, Task<Dictionary<string, Listing>>>();
+        var storagePaused = false;
+        // Reclaim expired and unselected copies before checking space for new requests.
+        foreach (var (show, episode) in episodes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (plugin.Store.HasCopy(episode) && plugin.Saved(show, episode) is null)
+                plugin.Remove(episode);
+        }
         foreach (var (index, (show, episode)) in episodes.Index())
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var saved = plugin.Saved(show, episode);
-                if (saved is null && plugin.Store.HasCopy(episode))
-                    plugin.Remove(episode);
                 // No listing or media request is needed for a retained local copy.
-                if (!deferDownloads && Catalog.Confirmed(show) &&
+                if (!deferDownloads && (!storagePaused || saved is not null) && Catalog.Confirmed(show) &&
                     (saved is not null || episode.Info is null || Plugin.AslEpisodes.Includes(episode.Info.Title)) &&
                     (saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
                 {
@@ -360,8 +381,13 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
                             listings[show.Slug] = request = Catalog.CurrentListings(show, cancellationToken);
                         listing = (await request).GetValueOrDefault(episode.MediaId);
                     }
-                    await Sync(plugin, show, episode, listing, cancellationToken);
+                    await Sync(plugin, show, episode, listing, storagePaused, cancellationToken);
                 }
+            }
+            catch (StorageLimitException ex)
+            {
+                storagePaused = true;
+                failures.Insert(0, ex);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                 (Catalog.ProviderError(ex) || ex is HttpRequestException or OperationCanceledException or UnauthorizedAccessException))
@@ -376,7 +402,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
             throw new AggregateException(failures);
     }
 
-    private static async Task Sync(Plugin plugin, Show show, Episode episode, Listing? listing, CancellationToken token)
+    private static async Task Sync(Plugin plugin, Show show, Episode episode, Listing? listing, bool storagePaused, CancellationToken token)
     {
         // An administrator can enable retention while the listing request is in flight.
         var saved = plugin.Saved(show, episode);
@@ -387,7 +413,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
             plugin.Remove(episode);
             return;
         }
-        if (!Plugin.AslEpisodes.Includes(listing.Title))
+        if (storagePaused || !Plugin.AslEpisodes.Includes(listing.Title))
             return;
         if (saved is not null && saved.Listing.Expires <= listing.Expires)
         {
@@ -395,7 +421,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
         }
         else
         {
-            plugin.Remove(episode);
+            plugin.Store.Limits.Check(plugin.Configuration.ActiveOfflineFolder, 1);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromMinutes(15));
             using var response = await Catalog.OpenDownload(listing, timeout.Token);

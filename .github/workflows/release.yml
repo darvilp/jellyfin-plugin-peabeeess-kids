@@ -29,6 +29,16 @@ jobs:
         run: |
           dotnet test tests -c Release
           python3 -m unittest discover -s tests -p 'test_packaging.py'
+      - name: Check the release source archive
+        run: |
+          set -eo pipefail
+          git archive --format=tar HEAD | tar -tf - > "$RUNNER_TEMP/source-files"
+          grep -Fxq src/PeabeeessKids.csproj "$RUNNER_TEMP/source-files"
+          grep -Fxq LICENSE "$RUNNER_TEMP/source-files"
+          if grep -Eq '^tests/|\.(mp4|ts|m3u8|dll)$' "$RUNNER_TEMP/source-files"; then
+            echo "::error::Local tests, binaries or media in the source archive"
+            exit 1
+          fi
       - name: Package baseline and candidate
         env:
           VERSION: ${{ inputs.version }}

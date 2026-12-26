@@ -79,6 +79,53 @@ def check_sync(admin, action):
     assert result["Status"] == "Completed", result.get("LongErrorMessage")
 
 
+def check_storage(browser, base, passwords, admin, viewer, server):
+    from install import settings
+    page = sign_in(browser, base, "setup", passwords)
+    page.goto(base + "/web/#/dashboard/plugins")
+    form = settings(page)
+    maximum, reserve = form.locator("#kidsMaximum"), form.locator("#kidsReserve")
+    assert maximum.input_value() == "20480" and reserve.input_value() == "2048"
+    assert form.locator("#kidsCount").inner_text() == "0 downloaded episodes"
+    require_denied(viewer, CONFIG)
+    orbit = form.locator("input[value=orbit]")
+    orbit.check()
+
+    def save(cap, floor, problem=None):
+        maximum.fill(str(cap))
+        reserve.fill(str(floor))
+        before = sync_result(admin).get("EndTimeUtc")
+        form.get_by_role("button", name="Save and sync").click()
+        wait_until(lambda: sync_result(admin).get("EndTimeUtc") != before, 30)
+        result = sync_result(admin)
+        assert result["Status"] == ("Failed" if problem else "Completed"), result.get("ErrorMessage")
+        config = admin.api(CONFIG)
+        assert (config["MaximumCacheMiB"], config["MinimumFreeMiB"]) == (cap, floor)
+        form.locator("#kidsRefresh").click()
+        if problem:
+            assert problem in config["Downloads"]["LastError"]
+            form.locator("#kidsWarning").filter(has_text=problem).wait_for()
+        return config["Downloads"]
+
+    assert save(1, 128, "Cache limit")["UsedBytes"] == 0
+    assert save(32, 2147483647, "Free-space reserve")["UsedBytes"] == 0
+    assert not docker("exec", server, "ls", ROOT)
+    downloaded = save(32, 128)
+    assert len(downloaded["Episodes"]) == 2 and not downloaded.get("LastError")
+    assert downloaded["UsedBytes"] > sum(e["Bytes"] for e in downloaded["Episodes"])
+    form.locator("#kidsCount").filter(has_text="2 downloaded episodes").click()
+    form.locator("#kidsEpisodes").get_by_text("Many Moons", exact=False).wait_for()
+    form.get_by_text("Keep downloads after they expire or leave the catalog", exact=True).click()
+    assert save(1, 128)["UsedBytes"] == downloaded["UsedBytes"]
+    form.locator("#kidsWarning").filter(has_text="Cache limit").wait_for()
+    assert admin.api(CONFIG)["KeepAfterExpiry"]
+    orbit.uncheck()
+    form.get_by_text("Keep downloads after they expire or leave the catalog", exact=True).click()
+    assert save(20480, 2048)["UsedBytes"] == 0
+    page.close()
+    print("Web storage limits paused safely, reported errors, resumed and preserved retained files above the cap.")
+
+
 def check_asl(browser, base, passwords, admin, viewer, server, catalog, saved):
     # One series has a mix of editions. The other is saved solely by a favorite
     # and has no signed episodes, so the entire series disappears in Only mode.
@@ -199,6 +246,7 @@ def check_offline(base, server, directory, passwords, channel):
                  for suffix in (".mp4", ".json", "-poster.png", "-thumb.png")}
         image = (directory / "fixtures/orbit.png").read_bytes()
         catalog = tree(viewer, channel)
+        check_storage(browser, base, passwords, admin, viewer, server)
         check_favorites(browser, base, passwords, admin, viewer, server, catalog, saved)
         check_asl(browser, base, passwords, admin, viewer, server, catalog, saved)
         assert source(viewer, catalog["Many Moons"])[0]["Path"].startswith(ROOT + "/")

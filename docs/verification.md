@@ -1,8 +1,16 @@
 # Jellyfin 12.4.0 verification
 
-The dedicated checkout matched private `main` at `86086a4`. The full .NET SDK was 10.0.405 with .NET and ASP.NET Core 10.0.16. A freshly built sample plugin loaded in a disposable instance and `/health` returned `Healthy`. The Docker host published only 127.0.0.1 for this test. No existing Jellyfin instance or saved environment configuration was changed.
+The tests used the .NET 10 SDK and disposable Jellyfin servers bound to loopback. No live server was modified.
 
 The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`), bundled Web 12.4.0, Jellyfin FFmpeg 8.1.3 and host FFmpeg 7.1.5. Chromium 156 ran headless via Python Playwright. A failed TLS check for Jellyfin's optional remote plugin manifest did not prevent loading the local plugin. TLS verification stayed enabled.
+
+## Storage safeguards
+
+The storage build passed 67 .NET tests and four packaging tests. The Jellyfin Web upgrade check used the previous ASL package (`1.0.2.0`) and a private test build (`1.0.3.0`). The new limits defaulted to 20 GiB for the cache and 2 GiB for the reserve. The existing folder, channel, retention and profile settings survived the upgrade.
+
+On a disposable server with 43 series from a cached PBS index, the admin page showed the active volume's free space. After switching to a separate 128 MiB mount, the reported capacity matched that mount. Restarting with the marker gone produced a storage warning. The custom limits, ASL filter and no-expiry choice survived. An invalid negative limit returned HTTP 400.
+
+In the local Web check, a 1 MiB maximum and then a reserve larger than the disk each blocked downloads and reported a specific error. Correcting the settings saved two episodes. The inventory listed both and counted supporting files. Reducing the maximum to 1 MiB kept the existing files. Removing the last selection cleared them. The test also verifies that a non-admin cannot read the inventory. Separate tests rejected a folder move under either limit and preserved the playable originals.
 
 ## Artifact separation
 
@@ -89,7 +97,7 @@ The release build's admin page initially showed the channel disabled and both se
 
 In the PBS-only build, [the network check](../tests/sample.py) saw successful Web image responses for both series and their seasons. Both PBS posters measured 400 × 600. The viewer received identical JPEG bytes for the series and its season, 35,852 for Wild Kratts and 35,224 for Sesame Street. Web displayed the PBS series descriptions. The viewer API returned a description and thumbnail for both episodes. Both streams played with audio as recorded above.
 
-A separate disposable upgrade check started from the code at `6e29921` with the prior poster lookup replaced by a local PNG to avoid contacting the old provider. The old code populated its generated overviews and provider IDs. The test favorited both shows, replaced only the plugin assembly and restarted Jellyfin. The channel, series and season IDs stayed the same and both favorites survived. Each series had the PBS description, no external provider IDs and the expected PBS JPEG on both the series and season. This check used unlocked items.
+A separate disposable upgrade check started from the earlier two-show build with the prior poster lookup replaced by a local PNG to avoid contacting the old provider. The old code populated its generated overviews and provider IDs. The test favorited both shows, replaced only the plugin assembly and restarted Jellyfin. The channel, series and season IDs stayed the same and both favorites survived. Each series had the PBS description, no external provider IDs and the expected PBS JPEG on both the series and season. This check used unlocked items.
 
 ## Offline series check
 
@@ -115,7 +123,7 @@ On a disposable Jellyfin 12.4 server, the PBS-only plugin rejected a relative pa
 
 ### Full Wild Kratts transfer and cold start
 
-On December 21, 2026, the main plugin at `3a3eb32` passed a temporary download and offline playback test on Jellyfin Server and Web 12.4.0. Only Wild Kratts was selected. The earlier Sesame Street check covered the MP4 header and short online playback only.
+On December 21, 2026, the earlier two-show build passed a temporary download and offline playback test on Jellyfin Server and Web 12.4.0. Only Wild Kratts was selected. The earlier Sesame Street check covered the MP4 header and short online playback only.
 
 1. In a fresh instance, an administrator opened **Dashboard → Plugins → Peabeeess Kids → Settings**, enabled the channel, selected **Wild Kratts** and clicked **Save and sync**. The plugin’s own task completed in 21 seconds. It saved **Caracal-Minton** (S1E26, media ID `2065627471`) as a 307,842,129-byte MP4, matching the provider’s reported length. The download had a duration of 26:26.285 and a listed expiry of January 4, 2027 at 00:00 Eastern.
 2. The online server stopped. The same Jellyfin version started in a fresh container with the original data directory, plugin, users and server ID, and an empty transcode cache. Docker networking was set to `none`. Only loopback was present and the IPv4 routing table was empty. A local Unix socket connected the test client to Jellyfin. The episode had not been streamed in this instance before restart.

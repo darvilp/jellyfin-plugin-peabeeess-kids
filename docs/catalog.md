@@ -1,6 +1,6 @@
 # PBS KIDS catalog
 
-The main plugin starts disabled. Synthetic listings and the local origin are compiled only by the non-publishable test project. The public services used by the Android TV project support discovery and playback without Media Manager credentials. Technical availability does not establish permission for third-party catalog ingestion or archiving.
+The channel starts disabled. When enabled, it reads public PBS KIDS services without using Media Manager credentials. The [access notes](#access-boundary) cover viewing and storage permissions.
 
 ## Discovery and refresh
 
@@ -31,6 +31,12 @@ The channel supplies primary images through `ChannelItemInfo` without third-part
 The [PBS KIDS Terms of Use](https://pbskids.org/privacy/termsofuse) describe personal use and protected materials. I found no published grant for a third-party catalog and player using the app's anonymous content and GraphQL services. PBS documents a separate [Media Manager API](https://docs.pbs.org/display/CDA/All%2BResources) for stations and producers requiring a key and secret. Its [availability rules](https://docs.pbs.org/space/CDA/3057298/Audience%2Band%2BAvailability%2BRules) distinguish audience and asset access. [PBS Help](https://help.pbs.org/support/solutions/articles/12000106176-where-can-i-watch-pbs-kids-) lists its viewing options.
 
 The [PBS KIDS download FAQ](https://help.pbs.org/support/solutions/articles/12000077170-downloadable-content-on-the-pbs-kids-video-app-faq) describes selected content in the official app. Full episodes become unavailable when they expire even if downloaded. I found no corresponding permission for a Jellyfin archive that outlasts catalog removal. Public MP4 availability alone does not establish permission for offline storage. Use the optional local storage controls only where authorized. The plugin starts with all downloads disabled.
+
+## Storage limits
+
+The [space checks](../src/DownloadStorage.cs) use logical file lengths in the active folder, including managed partial files. Artwork, episode metadata and MP4 files count toward the maximum. Jellyfin's separate caches and the discovery index do not count. The free-space check includes other users of the same disk. It measures the destination volume during a folder move.
+
+A sync checks the declared video size and serialized metadata before writing, checks free space again every 4 MiB and checks before committing. Optional artwork has its own check. A storage error pauses further writes for that pass, reports a failed sync and leaves completed copies under the existing retention policy. The next sync retries eligible downloads. The reserve is a safety margin. Other processes can consume space between checks.
 
 ## Storage and client controls
 

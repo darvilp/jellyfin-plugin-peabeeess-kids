@@ -1,0 +1,4 @@
+# The release source archive contains the plugin and build tooling.
+# Local test providers and generated media belong only in the test checkout.
+/tests export-ignore
+/.github export-ignore

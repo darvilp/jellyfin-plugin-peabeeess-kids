@@ -18,19 +18,106 @@ public sealed class StorageTests : IDisposable
         Assert.Equal(string.Empty, legacy.OfflineFolder);
         Assert.Empty(legacy.FavoriteUserIds);
         Assert.False(legacy.KeepAfterExpiry);
+        Assert.Equal(new StorageLimits(20L << 30, 2L << 30), legacy.Limits);
         Assert.Equal(_root.FullName, OfflineStorage.Normalize("  ", _root.FullName));
         var settings = new Settings { MoveFrom = "previous", OfflineFolder = "destination", KeepAfterExpiry = true,
-            FavoriteUserIds = [Guid.NewGuid(), Guid.NewGuid()] };
+            MaximumCacheMiB = 8192, MinimumFreeMiB = 512, FavoriteUserIds = [Guid.NewGuid(), Guid.NewGuid()] };
         var xml = new StringWriter();
         serializer.Serialize(xml, settings);
         var loaded = (Settings)serializer.Deserialize(new StringReader(xml.ToString()))!;
         Assert.Equal("previous", loaded.ActiveOfflineFolder);
         Assert.Equal("destination", loaded.OfflineFolder);
         Assert.True(loaded.KeepAfterExpiry);
+        Assert.Equal(settings.Limits, loaded.Limits);
+        Assert.DoesNotContain("Downloads", xml.ToString());
         Assert.Equal(settings.FavoriteUserIds, loaded.FavoriteUserIds);
         var client = JsonSerializer.Deserialize<Settings>("""{"MoveFrom":"untrusted","OfflineFolder":"new"}""")!;
         Assert.Null(client.MoveFrom);
         Assert.Equal("new", client.ActiveOfflineFolder);
+    }
+
+    [Fact]
+    public async Task BudgetIncludesMetadataArtworkAndPartialFilesButCountsOnlyCompleteEpisodes()
+    {
+        var root = _root.FullName;
+        var store = new EpisodeStore(root);
+        var now = DateTimeOffset.UtcNow;
+        var bytes = "0000ftyp0000"u8.ToArray();
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent(bytes) };
+        response.Content.Headers.ContentType = new("video/mp4");
+        var listing = new Listing("Episode", 300, now.AddDays(1));
+        var series = new Show("show", "Series", 2, [Episode]);
+        await store.Save(Episode, listing, response, default, series);
+        var pair = store.Inventory().Bytes;
+        Assert.True(pair > bytes.Length);
+        File.WriteAllBytes(Path.Combine(root, Episode.Id + "-poster.jpg"), bytes);
+        File.WriteAllBytes(Path.Combine(root, "peabeeess-77.mp4.partial"), bytes);
+        File.WriteAllBytes(Path.Combine(root, "peabeeess-78.json"), bytes);
+        File.WriteAllBytes(Path.Combine(root, "other.mp4"), bytes);
+        File.WriteAllBytes(Path.Combine(root, "peabeeess-notes.txt"), bytes);
+        var used = pair + 3 * bytes.Length;
+        var status = DownloadStatus.Read(store, null);
+        Assert.Equal(used, status.UsedBytes);
+        Assert.True(status.FreeBytes > 0);
+        Assert.Equal(new DownloadedEpisode("Series", 2, 26, "Episode", bytes.Length), Assert.Single(status.Episodes));
+        new StorageLimits(used + 1, 0).Check(root, 1);
+        Assert.Throws<StorageLimitException>(() => new StorageLimits(used, 0).Check(root, 1));
+        var tooSmall = new EpisodeStore(root, limits: new(used + bytes.Length, 0));
+        await Assert.ThrowsAsync<StorageLimitException>(() =>
+            tooSmall.Save(new Episode("42", 1), listing, response, default, series));
+        Assert.Equal(used, store.Inventory().Bytes);
+        Assert.NotNull(store.Get(Episode, now.AddDays(2), keepAfterExpiry: true));
+    }
+
+    [Fact]
+    public async Task MetadataUpdatesRespectQuota()
+    {
+        var root = _root.FullName;
+        var store = new EpisodeStore(root);
+        var now = DateTimeOffset.UtcNow;
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent("0000ftyp0000"u8.ToArray()) };
+        response.Content.Headers.ContentType = new("video/mp4");
+        var listing = new Listing("Title", 60, now.AddDays(1));
+        await store.Save(Episode, listing, response, default);
+        var saved = Assert.IsType<SavedEpisode>(store.Get(Episode, now));
+        var capped = new EpisodeStore(root, limits: new(store.Inventory().Bytes, 0));
+        await Assert.ThrowsAsync<StorageLimitException>(() => capped.RefreshDescriptions(
+            Episode, saved, listing with { Overview = "More information" }, default));
+        Assert.Null(store.Get(Episode, now)!.Listing.Overview);
+        Assert.Empty(_root.GetFiles("*.partial"));
+    }
+
+    [Theory]
+    [InlineData("PBS KIDS catalog refresh failed", "listings")]
+    [InlineData("Offline sync failed", "episodes")]
+    [InlineData("unexpected", "Sync failed")]
+    public void StatusReportsErrorsWithoutLinksOrExceptionDetails(string error, string hint)
+    {
+        var message = DownloadStatus.DescribeError(error + " https://example.org?secret=hidden");
+        Assert.Contains(hint, message);
+        Assert.DoesNotContain("https://", message);
+        Assert.DoesNotContain("secret", message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LimitBlocksMoveAndLeavesSourcePlayable(bool quota)
+    {
+        var root = _root.FullName;
+        var target = _root.CreateSubdirectory("target").FullName;
+        var store = new EpisodeStore(root);
+        var now = DateTimeOffset.UtcNow;
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent("0000ftyp0000"u8.ToArray()) };
+        response.Content.Headers.ContentType = new("video/mp4");
+        var listing = new Listing("Title", 60, now.AddDays(1));
+        await store.Save(Episode, listing, response, default);
+        var limits = quota ? new StorageLimits(12, 0) : new StorageLimits(0, long.MaxValue);
+        var failure = await Assert.ThrowsAsync<StorageLimitException>(() =>
+            OfflineStorage.MoveAsync(root, target, [Episode], () => Assert.Fail("Move committed"), default, limits));
+        Assert.Equal(quota ? StorageLimitException.Quota : StorageLimitException.Reserve, failure.Message);
+        Assert.Empty(Directory.GetFileSystemEntries(target));
+        Assert.NotNull(store.Get(Episode, now));
     }
 
     [Fact]
@@ -62,6 +149,10 @@ public sealed class StorageTests : IDisposable
         Directory.Move(path, path + "-disconnected");
         Directory.CreateDirectory(path);
         Assert.False(store.Accessible);
+        var status = DownloadStatus.Read(store, null);
+        Assert.Null(status.UsedBytes);
+        Assert.Null(status.FreeBytes);
+        Assert.NotNull(status.StorageWarning);
         using var response = new HttpResponseMessage { Content = new ByteArrayContent("0000ftyp0000"u8.ToArray()) };
         response.Content.Headers.ContentType = new("video/mp4");
         await Assert.ThrowsAsync<IOException>(() => store.Save(Episode,

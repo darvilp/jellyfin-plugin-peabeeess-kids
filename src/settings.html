@@ -22,6 +22,30 @@
                     <div class="fieldDescription" id="kidsAslHelp">Choose All for both editions, None for standard episodes or Only for ASL episodes. This applies to all viewers and new downloads. Hidden copies still follow your retention settings.</div>
                 </fieldset>
                 <h2>Offline downloads</h2>
+                <section aria-label="Download status" style="background:rgba(128,128,128,.12);padding:1em;border-radius:.5em;margin-bottom:1.4em">
+                    <div style="display:flex;gap:1em;align-items:center;justify-content:space-between;flex-wrap:wrap">
+                        <strong id="kidsUsage">Checking storage…</strong>
+                        <button is="emby-button" type="button" class="raised" id="kidsRefresh">Refresh status</button>
+                    </div>
+                    <progress id="kidsCapacity" aria-label="Cache usage" style="width:100%;accent-color:#00a4dc" hidden></progress>
+                    <div id="kidsLastSync" style="margin:.5em 0"></div>
+                    <p id="kidsWarning" role="alert" style="border-inline-start:.25em solid #e58a23;padding-inline-start:.75em" hidden></p>
+                    <details id="kidsInventory" hidden>
+                        <summary id="kidsCount" style="cursor:pointer"></summary>
+                        <ul id="kidsEpisodes" style="max-height:12em;overflow:auto;padding-inline-start:1.25em"></ul>
+                    </details>
+                </section>
+                <div style="display:flex;gap:1.5em;flex-wrap:wrap">
+                    <div style="flex:1 1 14em">
+                        <label for="kidsMaximum">Maximum cache size (MiB)</label>
+                        <input is="emby-input" type="number" id="kidsMaximum" min="0" max="2147483647" step="1" required aria-describedby="kidsSpaceHelp" />
+                    </div>
+                    <div style="flex:1 1 14em">
+                        <label for="kidsReserve">Minimum free space (MiB)</label>
+                        <input is="emby-input" type="number" id="kidsReserve" min="0" max="2147483647" step="1" required aria-describedby="kidsSpaceHelp" />
+                    </div>
+                </div>
+                <p id="kidsSpaceHelp" class="fieldDescription" style="margin-bottom:1.5em">1,024 MiB = 1 GiB. Enter 0 to turn off either limit. If the next download would exceed a limit, sync pauses new downloads and keeps existing copies under your retention rules. Make space or raise the maximum, then save to retry.</p>
                 <div class="inputContainer">
                     <div style="display:flex;align-items:end;gap:.5em">
                         <div style="flex:1;min-width:0">
@@ -71,6 +95,73 @@
             const browse = page.querySelector('#kidsBrowse');
             const active = page.querySelector('#kidsActiveFolder');
             const move = page.querySelector('#kidsMove');
+            const maximum = page.querySelector('#kidsMaximum');
+            const reserve = page.querySelector('#kidsReserve');
+            const refresh = page.querySelector('#kidsRefresh');
+            const warning = page.querySelector('#kidsWarning');
+            const capacity = page.querySelector('#kidsCapacity');
+            const inventory = page.querySelector('#kidsInventory');
+            const episodes = page.querySelector('#kidsEpisodes');
+            let refreshTimer;
+            let visible = false;
+            function size(bytes) {
+                const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+                let i = 0;
+                while (bytes >= 1024 && i < units.length - 1) {
+                    bytes /= 1024;
+                    i++;
+                }
+                return bytes.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + units[i];
+            }
+            function displayDownloads(options, followUp = false) {
+                clearTimeout(refreshTimer);
+                const data = options.Downloads ?? options.downloads;
+                if (!data) return;
+                const used = data.UsedBytes ?? data.usedBytes;
+                const free = data.FreeBytes ?? data.freeBytes;
+                const limit = (options.MaximumCacheMiB ?? options.maximumCacheMiB) * 1048576;
+                const state = data.SyncState ?? data.syncState;
+                const last = data.LastSyncUtc ?? data.lastSyncUtc;
+                const running = state && state !== 'Idle';
+                const items = data.Episodes ?? data.episodes ?? [];
+                page.querySelector('#kidsUsage').textContent = used == null ? 'Storage unavailable'
+                    : size(used) + (limit ? ' of ' + size(limit) : '') + ' used · ' + size(free) + ' free';
+                capacity.hidden = used == null || !limit;
+                if (!capacity.hidden) {
+                    capacity.max = limit;
+                    capacity.value = used;
+                }
+                page.querySelector('#kidsLastSync').textContent = (running ? 'Sync ' + state.toLowerCase() + ' · ' : '')
+                    + (last ? 'Last sync ' + (data.LastResult ?? data.lastResult).toLowerCase() + ' · ' + new Date(last).toLocaleString()
+                        : 'No completed sync yet');
+                const messages = [data.StorageWarning ?? data.storageWarning, data.LastError ?? data.lastError].filter(Boolean);
+                warning.hidden = !messages.length;
+                warning.textContent = [...new Set(messages)].join(' ');
+                inventory.hidden = used == null;
+                page.querySelector('#kidsCount').textContent = items.length + ' downloaded episode' + (items.length === 1 ? '' : 's');
+                episodes.replaceChildren();
+                for (const item of items) {
+                    const row = document.createElement('li');
+                    const season = item.Season ?? item.season;
+                    const number = item.Number ?? item.number;
+                    row.textContent = [item.Series ?? item.series, season ? 'S' + season : '', number ? 'E' + number : '',
+                        item.Title ?? item.title, size(item.Bytes ?? item.bytes)].filter(Boolean).join(' · ');
+                    episodes.append(row);
+                }
+                if (visible && (followUp || running)) refreshTimer = setTimeout(refreshStatus, 3000);
+            }
+            async function refreshStatus() {
+                refresh.disabled = true;
+                try {
+                    displayDownloads(await ApiClient.getPluginConfiguration(pluginId));
+                } catch {
+                    warning.hidden = false;
+                    warning.textContent = 'Could not refresh download status. Try again.';
+                } finally {
+                    refresh.disabled = false;
+                }
+            }
+            refresh.addEventListener('click', refreshStatus);
             let currentFolder = '';
             let requestedFolder = '';
             const showMove = () => {
@@ -142,6 +233,7 @@
                     timer = setTimeout(async () => {
                         try {
                             const latest = await ApiClient.getPluginConfiguration(pluginId);
+                            displayDownloads(latest);
                             displaySeries(latest, latest.OfflineSeries ?? latest.offlineSeries ?? []);
                         } catch {
                             catalog.textContent = 'Reload this page to check for series.';
@@ -151,7 +243,11 @@
                     catalog.textContent = 'Enable the channel and choose Save and sync to load series from PBS KIDS.';
                 }
             }
-            page.addEventListener('pagehide', () => clearTimeout(timer));
+            page.addEventListener('pagehide', () => {
+                visible = false;
+                clearTimeout(timer);
+                clearTimeout(refreshTimer);
+            });
             function displayFolder(options) {
                 folder.value = options.OfflineFolder ?? options.offlineFolder ?? '';
                 folder.placeholder = options.DefaultOfflineFolder ?? options.defaultOfflineFolder;
@@ -161,12 +257,16 @@
                 showMove();
             }
             page.addEventListener('pageshow', async function () {
+                visible = true;
                 save.disabled = true;
                 try {
                     const [options, users] = await Promise.all([
                         ApiClient.getPluginConfiguration(pluginId), ApiClient.getUsers()
                     ]);
                     displayFolder(options);
+                    maximum.value = options.MaximumCacheMiB ?? options.maximumCacheMiB;
+                    reserve.value = options.MinimumFreeMiB ?? options.minimumFreeMiB;
+                    displayDownloads(options);
                     browse.hidden = !window.Dashboard?.DirectoryBrowser;
                     browse.disabled = browse.hidden;
                     enabled.checked = options.EnableChannel ?? options.enableChannel;
@@ -198,6 +298,8 @@
                         EnableChannel: enabled.checked,
                         AslEpisodes: asl.value,
                         KeepAfterExpiry: keep.checked,
+                        MaximumCacheMiB: maximum.valueAsNumber,
+                        MinimumFreeMiB: reserve.valueAsNumber,
                         OfflineFolder: folder.value.trim(),
                         OfflineSeries: checked(shows),
                         FavoriteUserIds: checked(profiles)
@@ -207,6 +309,7 @@
                     status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
                     const latest = await ApiClient.getPluginConfiguration(pluginId);
                     displayFolder(latest);
+                    displayDownloads(latest, true);
                     displaySeries(latest, latest.OfflineSeries ?? latest.offlineSeries ?? []);
                 } catch (error) {
                     status.textContent = error.status === 400

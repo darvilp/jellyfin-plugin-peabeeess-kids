@@ -56,7 +56,7 @@ internal static class OfflineStorage
     // The old directory remains authoritative until every file has been copied and the
     // configuration is committed. This also works when the folders are on different volumes.
     internal static async Task MoveAsync(string source, string target, IEnumerable<Episode> episodes,
-        Action commit, CancellationToken token)
+        Action commit, CancellationToken token, StorageLimits limits = default)
     {
         if (Same(source, target))
             return;
@@ -65,30 +65,29 @@ internal static class OfflineStorage
 
         var created = new List<string>();
         var originals = new List<string>();
+        var buffer = new byte[81920];
+        var names = episodes.SelectMany(EpisodeStore.FileNames).Distinct()
+            .Where(name => File.Exists(Path.Combine(source, name))).ToArray();
+        var total = names.Sum(name => new FileInfo(Path.Combine(source, name)).Length);
+        if (total > 0)
+            limits.Check(target, total);
         try
         {
-            foreach (var episode in episodes)
+            foreach (var name in names)
             {
-                foreach (var name in EpisodeStore.FileNames(episode))
-                {
-                    token.ThrowIfCancellationRequested();
-                    var original = Path.Combine(source, name);
-                    if (!File.Exists(original))
-                        continue;
-                    if (new FileInfo(original).LinkTarget is not null)
-                        throw new IOException("A saved episode file is a symbolic link.");
+                token.ThrowIfCancellationRequested();
+                var original = Path.Combine(source, name);
+                if (new FileInfo(original).LinkTarget is not null)
+                    throw new IOException("A saved episode file is a symbolic link.");
 
-                    var destination = Path.Combine(target, name);
-                    await using var input = File.OpenRead(original);
-                    await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
-                        FileShare.None, 81920, true);
-                    created.Add(destination);
-                    await input.CopyToAsync(output, token);
-                    await output.FlushAsync(token);
-                    if (output.Length != input.Length)
-                        throw new IOException("Incomplete offline file copy.");
-                    originals.Add(original);
-                }
+                var destination = Path.Combine(target, name);
+                await using var input = File.OpenRead(original);
+                limits.CheckFree(target, input.Length);
+                await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 81920, true);
+                created.Add(destination);
+                await limits.CopyAsync(target, input, output, buffer, input.Length, 0, token);
+                originals.Add(original);
             }
 
             token.ThrowIfCancellationRequested();

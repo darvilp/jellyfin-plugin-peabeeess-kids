@@ -6,7 +6,7 @@ namespace PeabeeessKids;
 internal sealed record SavedEpisode(string Path, long Size, Listing Listing);
 
 // Only validated catalog IDs are used as file names. No redirects or stream URLs go into the sidecar.
-internal sealed class EpisodeStore(string root, bool customFolder = false)
+internal sealed class EpisodeStore(string root, bool customFolder = false, StorageLimits limits = default)
 {
     private const long Limit = 768L * 1024 * 1024;
     private sealed record Details(string Title, int Seconds, DateTimeOffset Expires, long Size,
@@ -14,6 +14,32 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         int Season = 0, int Number = 0);
 
     internal bool Accessible => !customFolder || OfflineStorage.IsMounted(root);
+    internal string Root => root;
+    internal StorageLimits Limits => limits;
+
+    internal (long Bytes, DownloadedEpisode[] Episodes) Inventory()
+    {
+        var files = StorageLimits.Files(root).ToArray();
+        var episodes = new List<DownloadedEpisode>();
+        foreach (var file in files.Where(f => f.Extension == ".json"))
+        {
+            var video = new FileInfo(Path.ChangeExtension(file.FullName, ".mp4"));
+            if (!video.Exists || video.LinkTarget is not null || video.Length is < 12 or > Limit)
+                continue;
+            try
+            {
+                var info = JsonSerializer.Deserialize<Details>(File.ReadAllText(file.FullName));
+                if (info is not null && info.Size == video.Length && !string.IsNullOrWhiteSpace(info.Title))
+                    episodes.Add(new(info.SeriesTitle ?? string.Empty, info.Season, info.Number, info.Title, info.Size));
+            }
+            catch (Exception e) when (e is JsonException or FileNotFoundException)
+            {
+                // An incomplete pair still counts toward usage, but isn't a completed episode.
+            }
+        }
+        return (files.Sum(f => f.Length), episodes.OrderBy(e => e.Series).ThenBy(e => e.Season)
+            .ThenBy(e => e.Number).ThenBy(e => e.Title).ToArray());
+    }
     internal long Revision => Directory.Exists(root) ? Directory.GetLastWriteTimeUtc(root).Ticks : 0;
 
     private string Movie(Episode episode) => Path.Combine(root, episode.Id + ".mp4");
@@ -128,7 +154,10 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         var temp = Info(episode) + ".partial";
         try
         {
-            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(details), token);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(details);
+            limits.Check(root, bytes.Length, new FileInfo(Info(episode)).Length);
+            await File.WriteAllBytesAsync(temp, bytes, token);
+            limits.CheckFree(root, 0);
             File.Move(temp, Info(episode), true);
         }
         finally
@@ -144,7 +173,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         await CacheImage(Art(episode, "thumb"), listing.Image, token);
     }
 
-    private static async Task CacheImage(string stem, string? url, CancellationToken token)
+    private async Task CacheImage(string stem, string? url, CancellationToken token)
     {
         if (url is null || FindImage(stem) is not null)
             return;
@@ -156,11 +185,13 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
                 : bytes is [0xff, 0xd8, 0xff, ..] ? ".jpg" : null;
             if (extension is null)
                 return;
+            limits.Check(root, bytes.Length);
             await File.WriteAllBytesAsync(temp, bytes, token);
+            limits.CheckFree(root, 0);
             File.Move(temp, stem + extension, true);
         }
-        catch (Exception e) when (!token.IsCancellationRequested &&
-            e is HttpRequestException or OperationCanceledException or IOException or InvalidDataException)
+        catch (Exception e) when (e is not StorageLimitException && !token.IsCancellationRequested &&
+            e is (HttpRequestException or OperationCanceledException or IOException or InvalidDataException))
         {
             // Optional artwork must not prevent saving or playing an episode.
         }
@@ -184,6 +215,10 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
             Directory.CreateDirectory(root);
         var temp = Movie(episode) + ".partial";
         var meta = Info(episode) + ".partial";
+        var details = new Details(listing.Title, listing.Seconds, listing.Expires, size, listing.Overview,
+            listing.Series?.Overview, show?.Slug, show?.Title, show?.Season ?? 0, episode.Number);
+        var metadata = JsonSerializer.SerializeToUtf8Bytes(details);
+        limits.Check(root, size + metadata.Length);
         try
         {
             await using (var input = await response.Content.ReadAsStreamAsync(token))
@@ -194,19 +229,11 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
                 if (!buffer.AsSpan(4, 4).SequenceEqual("ftyp"u8))
                     throw new InvalidDataException("Unexpected MP4 header.");
                 await file.WriteAsync(buffer.AsMemory(0, 12), token);
-                while (await input.ReadAsync(buffer, token) is var read && read > 0)
-                {
-                    if (file.Position + read > size)
-                        throw new InvalidDataException("Oversized MP4 response.");
-                    await file.WriteAsync(buffer.AsMemory(0, read), token);
-                }
-                if (file.Position != size)
-                    throw new InvalidDataException("Incomplete MP4 response.");
+                await limits.CopyAsync(root, input, file, buffer, size, metadata.Length, token);
             }
 
-            var details = new Details(listing.Title, listing.Seconds, listing.Expires, size, listing.Overview,
-                listing.Series?.Overview, show?.Slug, show?.Title, show?.Season ?? 0, episode.Number);
-            await File.WriteAllTextAsync(meta, JsonSerializer.Serialize(details), token);
+            await File.WriteAllBytesAsync(meta, metadata, token);
+            limits.CheckFree(root, 0);
             token.ThrowIfCancellationRequested();
             if (!listing.Available(DateTimeOffset.UtcNow))
                 throw new InvalidDataException("Availability window ended during transfer.");

@@ -97,6 +97,9 @@ def configure(page, admin):
     assert not form.locator("#kidsKeepAfterExpiry").is_checked()
     form.get_by_text("Enable the PBS KIDS channel", exact=True).click()
     form.locator("#kidsFolder").fill(FOLDER)
+    if form.locator("#kidsMaximum").count():
+        form.locator("#kidsMaximum").fill("8192")
+        form.locator("#kidsReserve").fill("512")
     form.get_by_text("Keep downloads after they expire or leave the catalog", exact=True).click()
     form.locator("#kidsFavoriteUsers").get_by_text("setup", exact=True).click()
     form.get_by_role("button", name="Save and sync").click()
@@ -165,6 +168,8 @@ def exercise(browser, base, server, repo, baseline, candidate):
     # AvailableSeries is a computed catalog view. Only persisted choices should stay identical.
     current = admin.api(CONFIG)
     assert current["AslEpisodes"] == saved.get("AslEpisodes", "All")
+    assert current["MaximumCacheMiB"] == saved.get("MaximumCacheMiB", 20480)
+    assert current["MinimumFreeMiB"] == saved.get("MinimumFreeMiB", 2048)
     for field in ("EnableChannel", "KeepAfterExpiry", "OfflineSeries", "FavoriteUserIds",
                   "OfflineFolder", "ActiveOfflineFolder", "DefaultOfflineFolder"):
         assert current[field] == saved[field], field
@@ -173,6 +178,8 @@ def exercise(browser, base, server, repo, baseline, candidate):
     assert form.locator("#enableKids").is_checked() and form.locator("#kidsKeepAfterExpiry").is_checked()
     assert form.get_by_role("radio", name="All", exact=True).is_checked()
     assert form.locator("#kidsFolder").input_value() == FOLDER
+    assert form.locator("#kidsMaximum").input_value() == str(current["MaximumCacheMiB"])
+    assert form.locator("#kidsReserve").input_value() == str(current["MinimumFreeMiB"])
     assert form.locator("#kidsFavoriteUsers label:has(input:checked) span").all_text_contents() == ["setup"]
     print("Web install and Update Plugins passed. Channel, download folder, retention and favorite user preserved.")
 
