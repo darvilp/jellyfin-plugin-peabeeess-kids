@@ -33,7 +33,13 @@
                 <p>Choose whose PBS KIDS series favorites to download, including existing favorites. Users need access to the series and permission to play and download media.</p>
                 <div id="kidsFavoriteUsers"></div>
                 <p>Use the heart on a series to trigger a sync. Season and episode favorites have no effect. Jellyfin keeps one shared copy per episode while any selected user has the series in Favorites or the series is checked above.</p>
-                <p>Only save content you have permission to store. Sync removes expired episodes and shows that leave the catalog. Disabling the channel clears both selections and removes all copies on sync.</p>
+                <h3>Download retention</h3>
+                <label class="checkboxContainer">
+                    <input is="emby-checkbox" type="checkbox" id="kidsKeepAfterExpiry" aria-describedby="kidsRetentionHelp" />
+                    <span>Keep downloads after they expire or leave the catalog</span>
+                </label>
+                <p id="kidsRetentionHelp">Enable only for episodes you have permission to keep. Saved episodes stay playable while the series is selected or favorited by an eligible user. New downloads still require a current listing.</p>
+                <p>Unchecking this option restores catalog cleanup on the next sync. Removing the last selection and favorite still deletes the series. Disabling the channel clears selections and removes all downloads.</p>
                 <p>Saving queues a sync. Jellyfin checks again at startup and every six hours. Existing playback links may last up to five minutes.</p>
                 <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save and sync</button>
                 <p role="status" aria-live="polite"></p>
@@ -74,6 +80,7 @@
                 });
             });
             const enabled = page.querySelector('#enableKids');
+            const keep = page.querySelector('#kidsKeepAfterExpiry');
             const shows = page.querySelector('#kidsShows');
             const profiles = page.querySelector('#kidsFavoriteUsers');
             const updateChoices = () => [shows, profiles].forEach(group =>
@@ -111,6 +118,7 @@
                     browse.hidden = !window.Dashboard?.DirectoryBrowser;
                     browse.disabled = browse.hidden;
                     enabled.checked = options.EnableChannel ?? options.enableChannel;
+                    keep.checked = options.KeepAfterExpiry ?? options.keepAfterExpiry ?? false;
                     const selected = options.OfflineSeries ?? options.offlineSeries ?? [];
                     shows.replaceChildren();
                     for (const [slug, title] of Object.entries(options.AvailableSeries ?? options.availableSeries)) {
@@ -137,11 +145,13 @@
                 try {
                     await ApiClient.updatePluginConfiguration(pluginId, {
                         EnableChannel: enabled.checked,
+                        KeepAfterExpiry: keep.checked,
                         OfflineFolder: folder.value.trim(),
                         OfflineSeries: checked(shows),
                         FavoriteUserIds: checked(profiles)
                     });
-                    if (!enabled.checked) page.querySelectorAll('input:checked').forEach(i => i.checked = false);
+                    if (!enabled.checked) [shows, profiles].forEach(group =>
+                        group.querySelectorAll('input:checked').forEach(i => i.checked = false));
                     status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
                     displayFolder(await ApiClient.getPluginConfiguration(pluginId));
                 } catch (error) {

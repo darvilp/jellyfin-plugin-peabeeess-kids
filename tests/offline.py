@@ -1,4 +1,4 @@
-"""Check shared favorites, manual selection and offline playback through Jellyfin Web."""
+"""Check shared favorites, retention, manual selection and offline playback through Jellyfin Web."""
 from hashlib import sha256
 from secrets import token_urlsafe
 from shutil import which
@@ -14,7 +14,7 @@ ROOT = "/config/data/peabeeess-kids/offline"
 CUSTOM = "/downloads/Kids Media"
 
 
-def configure(browser, base, passwords, enabled, previous="", folder="", enroll=False):
+def configure(browser, base, passwords, enabled, previous="", folder="", enroll=False, keep=False):
     page = sign_in(browser, base, "setup", passwords)
     form = page.locator("#kidsOffline")
     try:
@@ -41,6 +41,12 @@ def configure(browser, base, passwords, enabled, previous="", folder="", enroll=
         else:
             field.fill(folder)
         assert not form.locator("input[value=reef]").is_checked()
+        retention = form.locator("#kidsKeepAfterExpiry")
+        if enroll:
+            assert not retention.is_checked()
+        if retention.is_checked() != keep:
+            form.get_by_text("Keep downloads after they expire or leave the catalog", exact=True).click()
+        assert retention.is_checked() == keep
         profiles = form.locator("#kidsFavoriteUsers")
         if enroll:
             assert profiles.locator("input:checked").count() == 0
@@ -106,11 +112,14 @@ def check_favorites(browser, base, passwords, admin, viewer, server, catalog, sa
     assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
     print("Second profile kept the shared files after the first removed its heart.")
 
+    options = admin.api(CONFIG)
+    check_sync(admin, lambda: admin.api(CONFIG, {**options, "KeepAfterExpiry": True}))
     check_sync(admin, lambda: family.api(reef, {}))
     assert len(docker("exec", server, "ls", ROOT).splitlines()) == len(saved) * 2
     check_sync(admin, lambda: family.api(reef, method="DELETE"))
     assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
     print("Last series heart removed only its own series despite a remaining episode favorite.")
+    check_sync(admin, lambda: admin.api(CONFIG, options))
 
     settings = admin.api(CONFIG)
     def save_profiles(*profiles):
@@ -139,7 +148,8 @@ def check_offline(base, server, directory, passwords, channel):
     admin = Client(base).login("setup", passwords["setup"])
     viewer = Client(base).login("viewer", passwords["viewer"])
     require_denied(viewer, CONFIG, {"EnableChannel": True, "OfflineSeries": ["orbit"], "OfflineFolder": CUSTOM,
-                                    "FavoriteUserIds": [viewer.user["Id"]]})
+                                    "FavoriteUserIds": [viewer.user["Id"]], "KeepAfterExpiry": True})
+    assert not admin.api(CONFIG)["KeepAfterExpiry"]
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=which("chromium"))
         saved = {f"peabeeess-orbit-{name}{suffix}" for name in ("moons", "rings")
@@ -155,12 +165,19 @@ def check_offline(base, server, directory, passwords, channel):
             if media.suffix in {".m3u8", ".mp4", ".ts"}:
                 media.unlink()
         (directory / "fixtures/orbit.png").unlink()
-        print("Origin media and selected artwork removed. Moving downloads via Settings...")
-        configure(browser, base, passwords, False, folder=CUSTOM)
+        (directory / "fixtures/orbit.unlisted").touch()
+        # Simulate one elapsed listing and one early catalog removal, without changing the clock.
+        metadata = "peabeeess-orbit-moons.json"
+        past = "2000-01-01T00:00:00Z"
+        docker("exec", server, "sed", "-i", f's/"Expires":"[^"]*"/"Expires":"{past}"/', f"{ROOT}/{metadata}")
+        assert past in docker("exec", server, "cat", f"{ROOT}/{metadata}")
+        print("One copy expired, both unlisted, origin media removed. Enabling retention and moving downloads...")
+        check_sync(admin, lambda: configure(browser, base, passwords, False, folder=CUSTOM, keep=True))
         wait_until(lambda: admin.api(CONFIG)["ActiveOfflineFolder"] == CUSTOM, 45)
         folder = directory / "downloads/Kids Media"
         wait_until(lambda: not docker("exec", server, "ls", ROOT), 15)
         assert {f.name for f in folder.iterdir()} == saved | {".peabeeess-kids-storage"}
+        assert past in (folder / metadata).read_text()
         assert {f.name: sha256(f.read_bytes()).digest() for f in folder.glob("*.mp4")} == original
         assert source(viewer, catalog["Many Moons"])[0]["Path"].startswith(CUSTOM + "/")
         print("Both files matched and playback uses the new mount immediately. Restarting...")
@@ -170,6 +187,7 @@ def check_offline(base, server, directory, passwords, channel):
         admin = Client(base).login("setup", passwords["setup"])
         assert admin.api(CONFIG)["OfflineFolder"] == CUSTOM
         assert admin.api(CONFIG)["ActiveOfflineFolder"] == CUSTOM
+        assert admin.api(CONFIG)["KeepAfterExpiry"]
         assert len(admin.api(CONFIG)["FavoriteUserIds"]) == 2 and not admin.api(CONFIG)["OfflineSeries"]
         assert tree(viewer, channel) == catalog
         for label in ("Orbit Workshop", "Orbit Workshop S1", "Many Moons", "Counting Rings"):
@@ -198,7 +216,7 @@ def check_offline(base, server, directory, passwords, channel):
             !v.paused && !v.error && v.currentTime > 1 && v.videoWidth === 480)""")
         print("Web played offline with no origin media.")
         page.close()
-        configure(browser, base, passwords, True, previous=CUSTOM, folder="")
+        configure(browser, base, passwords, True, previous=CUSTOM, folder="", keep=True)
         wait_until(lambda: admin.api(CONFIG)["ActiveOfflineFolder"] == ROOT, 45)
         wait_until(lambda: not list(folder.glob("peabeeess-*")))
         assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
@@ -208,7 +226,9 @@ def check_offline(base, server, directory, passwords, channel):
         check_sync(admin, lambda: family.api("/UserFavoriteItems/" + catalog["Orbit Workshop"], method="DELETE"))
         assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
         print("Manual selection retained the series after the last opted-in user unfavorited it.")
-        configure(browser, base, passwords, False)
+        check_sync(admin, lambda: configure(browser, base, passwords, True, keep=False))
         wait_until(lambda: not docker("exec", server, "ls", ROOT), 15)
-        print("Unchecking the show removed its offline files.")
+        assert admin.api(CONFIG)["OfflineSeries"] == ["orbit"]
+        assert not source(viewer, catalog["Many Moons"]) and not source(viewer, catalog["Counting Rings"])
+        print("Turning retention off removed expired and unlisted files while the series was still selected.")
         browser.close()

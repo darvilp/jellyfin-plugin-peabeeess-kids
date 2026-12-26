@@ -13,6 +13,7 @@ namespace PeabeeessKids;
 public sealed class Settings : BasePluginConfiguration
 {
     public bool EnableChannel { get; set; } = Catalog.EnabledByDefault;
+    public bool KeepAfterExpiry { get; set; }
     public string[] OfflineSeries { get; set; } = [];
     public Guid[] FavoriteUserIds { get; set; } = [];
     public string OfflineFolder { get; set; } = string.Empty;
@@ -101,10 +102,10 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
 
     public override Guid Id => new("c10c8181-0f53-41c4-b3c6-1e6dc1edb760");
     public override string Name => "Peabeeess Kids";
-    public override string Description => "Browse PBS KIDS episodes and manage time-limited server copies.";
+    public override string Description => "Browse PBS KIDS episodes and manage offline copies on this server.";
 
     internal SavedEpisode? Saved(Show show, Episode episode) =>
-        Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow) : null;
+        Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow, Configuration.KeepAfterExpiry) : null;
 
     internal void Remove(Episode episode)
     {
@@ -150,6 +151,11 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                 Configuration = current;
                 throw;
             }
+            if (next.KeepAfterExpiry != current.KeepAfterExpiry)
+            {
+                foreach (var episode in Catalog.Shows.SelectMany(show => show.Episodes))
+                    InvalidateSource(episode);
+            }
         }
         _tasks.QueueScheduledTask<OfflineTask>();
     }
@@ -179,6 +185,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                     {
                         OfflineFolder = Configuration.OfflineFolder,
                         EnableChannel = Configuration.EnableChannel,
+                        KeepAfterExpiry = Configuration.KeepAfterExpiry,
                         OfflineSeries = Configuration.OfflineSeries,
                         FavoriteUserIds = Configuration.FavoriteUserIds
                     };
@@ -203,7 +210,7 @@ public sealed class OfflineTask : IScheduledTask
     public string Key => "PeabeeessKidsOffline";
     public string Name => "Sync offline series";
     public string Category => "Peabeeess Kids";
-    public string Description => "Sync selected series and opted-in users’ favorites. Remove expired, unavailable and unrequested episodes.";
+    public string Description => "Sync selected series and users’ favorites using the configured download retention policy.";
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
         [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(6).Ticks },
@@ -218,7 +225,7 @@ public sealed class OfflineTask : IScheduledTask
         plugin.InvalidateFavorites();
         var failures = new List<Exception>();
         var episodes = Catalog.Shows.SelectMany(s => s.Episodes.Select(e => (Show: s, Episode: e))).ToArray();
-        // Expiration and deselection still apply if the destination cannot accept a move.
+        // Apply the same retention rules before a folder move, even if the copy fails.
         if (plugin.Configuration.MoveFrom is not null)
         {
             foreach (var (show, episode) in episodes)
@@ -233,9 +240,11 @@ public sealed class OfflineTask : IScheduledTask
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (plugin.Saved(show, episode) is null)
+                var saved = plugin.Saved(show, episode);
+                if (saved is null)
                     plugin.Remove(episode);
-                if (plugin.Selected(show))
+                // No listing or media request is needed for a retained local copy.
+                if ((saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
                     await Sync(plugin, show, episode, cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
@@ -254,12 +263,16 @@ public sealed class OfflineTask : IScheduledTask
     private static async Task Sync(Plugin plugin, Show show, Episode episode, CancellationToken token)
     {
         var listing = await Catalog.ConfirmEpisode(show, episode, token);
+        // An administrator can enable retention while the listing request is in flight.
+        var saved = plugin.Saved(show, episode);
+        if (saved is not null && plugin.Configuration.KeepAfterExpiry)
+            return;
         if (listing?.Download is null || !plugin.Selected(show))
         {
             plugin.Remove(episode);
             return;
         }
-        if (plugin.Saved(show, episode) is { } saved && saved.Listing.Expires <= listing.Expires)
+        if (saved is not null && saved.Listing.Expires <= listing.Expires)
         {
             await plugin.Store.RefreshDescriptions(episode, saved, listing, token);
         }

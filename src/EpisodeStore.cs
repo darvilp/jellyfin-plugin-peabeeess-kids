@@ -24,7 +24,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
     private static string? FindImage(string stem) =>
         File.Exists(stem + ".jpg") ? stem + ".jpg" : File.Exists(stem + ".png") ? stem + ".png" : null;
 
-    internal SavedEpisode? Get(Episode episode, DateTimeOffset now)
+    internal SavedEpisode? Get(Episode episode, DateTimeOffset now, bool keepAfterExpiry = false)
     {
         if (!Accessible)
             return null;
@@ -36,14 +36,17 @@ internal sealed class EpisodeStore(string root, bool customFolder = false)
         try
         {
             var details = JsonSerializer.Deserialize<Details>(File.ReadAllText(Info(episode)));
-            if (details is null || details.Size != movie.Length || string.IsNullOrWhiteSpace(details.Title))
+            if (details is null || details.Size != movie.Length || string.IsNullOrWhiteSpace(details.Title)
+                || details.Seconds is <= 0 or > 7200 || details.Expires == default)
                 return null;
             var poster = FindImage(Art(episode, "poster"));
             var series = poster is null && details.SeriesOverview is null
                 ? null : new SeriesMetadata(poster, details.SeriesOverview);
             var listing = new Listing(details.Title, details.Seconds, details.Expires,
                 FindImage(Art(episode, "thumb")), details.Overview, Series: series);
-            return listing.Available(now) ? new(movie.FullName, movie.Length, listing) : null;
+            // Retention applies only to complete local copies. Keep the original expiry
+            // so switching back to catalog cleanup takes effect without a network request.
+            return keepAfterExpiry || listing.Available(now) ? new(movie.FullName, movie.Length, listing) : null;
         }
         catch (Exception e) when (e is IOException or JsonException)
         {

@@ -15,6 +15,7 @@ public class OfflineTests
     {
         var settings = new Settings();
         Assert.False(settings.EnableChannel);
+        Assert.False(settings.KeepAfterExpiry);
         Assert.Empty(settings.OfflineSeries);
         Assert.Empty(settings.FavoriteUserIds);
         Assert.False(new KidsChannel().IsEnabledFor("viewer"));
@@ -63,6 +64,55 @@ public class OfflineTests
         var response = new HttpResponseMessage { Content = new ByteArrayContent(System.Text.Encoding.ASCII.GetBytes(content)) };
         response.Content.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
         return response;
+    }
+
+    [Fact]
+    public async Task RetentionAppliesOnlyToCompletedCopiesAndPreservesOriginalExpiry()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new EpisodeStore(temp.FullName);
+            var now = DateTimeOffset.UtcNow;
+            var listing = new Listing("Test", 300, now.AddHours(2));
+            using var response = Mp4("0000ftyp0000");
+            await store.Save(Item, listing, response, default);
+            var later = now.AddYears(1);
+            var retained = Assert.IsType<SavedEpisode>(store.Get(Item, later, keepAfterExpiry: true));
+            Assert.Equal(listing.Expires, retained.Listing.Expires);
+            Assert.Null(store.Get(Item, later));
+            using var expired = Mp4("0000ftyp0000");
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                store.Save(Item, listing with { Expires = now.AddDays(-1) }, expired, default));
+            File.AppendAllText(retained.Path, "wrong size");
+            Assert.Null(store.Get(Item, later, keepAfterExpiry: true));
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(7201, true)]
+    [InlineData(300, false)]
+    public void RetentionRejectsInvalidSavedMetadata(int seconds, bool hasExpiry)
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new EpisodeStore(temp.FullName);
+            File.WriteAllText(Path.Combine(temp.FullName, Item.Id + ".mp4"), "0000ftyp0000");
+            var metadata = new { Title = "Title", Seconds = seconds, Size = 12,
+                Expires = hasExpiry ? DateTimeOffset.UtcNow.AddDays(-1) : default };
+            File.WriteAllText(Path.Combine(temp.FullName, Item.Id + ".json"), JsonSerializer.Serialize(metadata));
+            Assert.Null(store.Get(Item, DateTimeOffset.UtcNow, keepAfterExpiry: true));
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
     }
 
     [Fact]

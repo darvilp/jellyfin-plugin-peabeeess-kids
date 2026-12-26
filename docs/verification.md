@@ -51,9 +51,15 @@ A separate disposable upgrade check started from the code at `6e29921` with the 
 
 ## Offline series check
 
+### Download retention
+
+All 49 focused tests passed. The new cases check local reads past expiry, original expiry preservation, rejection of invalid metadata, and rejection of an expired new download. In a disposable Jellyfin 12.4 server the PBS-only settings page defaulted retention off. Enabling it survived a folder move and Web reload. Both series and all profiles stayed unchecked. This test downloaded no PBS media.
+
+The [local test](../tests/offline.py) set one saved episode’s expiry in the past, left the other in the future, withdrew both listings and removed the source media. An admin enabled retention through Web while moving the files. Both checksums and the original expired timestamp survived. After restart the API served both MP4s and Web played the series from disk. Turning retention off removed both copies and cleared their playback sources despite the manual selection. Separately, with retention on, removing the last series favorite deleted only the unselected series.
+
 ### Shared downloads from Favorites
 
-All 45 focused tests passed. The PBS-only admin page listed the demo accounts with neither opted in. Selecting just one persisted across **Save and sync**, a folder change and a page reload. No PBS media was downloaded for this check.
+In the earlier Favorites check, the PBS-only admin page listed the demo accounts with neither opted in. Selecting just one persisted across **Save and sync**, a folder change and a page reload. No PBS media was downloaded for this check.
 
 The [offline test](../tests/offline.py) used a separate fixture server. An administrator enabled two non-admin profiles in **Download favorite series** with no manual series checked. A viewer clicked the heart on the series page in Web. The task ran and PlaybackInfo changed from HLS to a local MP4. The second profile favorited the same series via API. Removing the first heart in Web kept the shared files. Removing the last series heart for another show removed just that show despite an episode favorite. An unenrolled account’s favorite did not count.
 

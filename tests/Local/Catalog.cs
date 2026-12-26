@@ -49,7 +49,8 @@ internal static class Catalog
         File.ReadAllBytesAsync(path, token);
 
     internal static Task<Listing?> ConfirmEpisode(Show show, Episode episode, CancellationToken token) =>
-        Task.FromResult<Listing?>(new(Rows.First(r => r.Id == episode.MediaId).Title, 360, DateTimeOffset.UtcNow.AddDays(1),
+        Task.FromResult<Listing?>(File.Exists($"{Root}/{show.Slug}.unlisted") ? null :
+            new(Rows.First(r => r.Id == episode.MediaId).Title, 360, DateTimeOffset.UtcNow.AddDays(1),
             $"{Root}/{show.Slug}.png", "Six-minute synthetic playback test.", Download: episode.Id + ".mp4", Series: Series(show)));
 
     private static readonly HttpClient Origin = new(new HttpClientHandler { AllowAutoRedirect = false })

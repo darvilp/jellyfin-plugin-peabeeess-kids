@@ -16,9 +16,15 @@ Only enable offline use when authorized to store the episodes. **Save and sync**
 2. As one of those users, open a PBS KIDS **series** and toggle its heart. Jellyfin queues a sync. Season, episode and ordinary library favorites have no effect. Users must be active, have access to the series and have Jellyfin playback and download permissions.
 3. To keep a series independently of Favorites, check it under **Offline series**. There is one shared copy per episode. If two opted-in users favorite a series, either can remove their heart without affecting the other. Sync removes the series only after the last eligible favorite and the manual selection are both gone. Unchecking a user leaves their Jellyfin favorites intact.
 
-These settings only control server storage. They never grant channel access or add a player button. Expiry and catalog removal still apply. Disabling the channel in Settings clears the selections and queues cleanup.
+These settings only control server storage. They never grant channel access or add a player button. Disabling the channel in Settings clears the selections and queues cleanup.
 
-A selected local copy takes precedence on source resolution. A copy is ineligible when less than its runtime plus five minutes remains. Sync removes expired or unavailable copies, along with files for deselected shows or a disabled channel. Existing Jellyfin source links may persist for five minutes. Physical cleanup requires a running server and a successful task. An outage can delay learning about a removal. No indefinite archive is provided. See [catalog and usage notes](docs/catalog.md).
+### Download retention
+
+By default the plugin follows the catalog. Local playback requires enough time for the episode plus Jellyfin's five-minute source cache. Sync removes expired copies and episodes confirmed unavailable.
+
+If you have permission to retain copies beyond the listing window, check **Keep downloads after they expire or leave the catalog** and choose **Save and sync**. This server-wide option starts off on new installs and upgrades. It keeps completed downloads playable from disk for as long as the series is selected or has an eligible favorite. Check **Offline series** to keep a show independently of favorites. New downloads still require a current, eligible listing. This option cannot restore deleted files.
+
+Removing the last favorite and manual selection still deletes that series on sync. Turning retention off restores the original expiry dates and queues cleanup, including for selected shows. Physical cleanup requires a running server, accessible storage and a successful sync. See [catalog and usage notes](docs/catalog.md#access-boundary).
 
 ### Download folder
 
