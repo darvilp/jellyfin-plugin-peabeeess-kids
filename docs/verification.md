@@ -6,7 +6,15 @@ The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d
 
 ## Artifact separation
 
-The main project compiles the PBS KIDS catalog, while the non-publishable local project links the same settings, sync, store, profile and channel code to a local catalog. A fresh `dotnet publish src -c Release` passed the UTF-8 and UTF-16 marker scan across the DLL, PDB and dependency manifest. The scan also rejects the old artwork hostnames. It found no fixture names, loopback origin or third-party artwork endpoints. Neither test media nor downloaded artwork is part of the package. Nothing was released or installed on a live server.
+The main project compiles the PBS KIDS catalog, while the non-publishable local project links the same settings, sync, store, profile and channel code to a local catalog. The production publish passed the UTF-8 and UTF-16 marker scan. It found no fixture names, loopback origin or third-party artwork endpoints. The ZIP contained only `PeabeeessKids.dll`, including the embedded settings page. Neither test media nor downloaded artwork is part of the package. Nothing was released or installed on a live server.
+
+## Repository installation and updates
+
+On a disposable Jellyfin 12.4.0 instance, the administrator added the local repository through Web, opened **Available**, confirmed installation of `1.0.0.0` and restarted. Web reported **Active**. The administrator enabled the channel, selected one profile for favorites, set the server download folder to `/config/data/Kids Downloads` and enabled retention. No series was selected or favorited.
+
+After the same repository URL advertised `1.0.1.0`, running **Scheduled Tasks → Update Plugins** changed the old version to **Superseded** and the new one to **Restart**. After restarting, only `1.0.1.0` was active. The folder, channel, retention and profile selection survived. SHA-256 checks matched both installed DLLs to their respective ZIP entries.
+
+[`tests/install.py`](../tests/install.py) repeated this with `0.0.0.1` and `1.0.1.0` using a loopback redirect from the stable manifest path to each version. It verifies both original manifest URLs and ZIP checksums, substitutes only the release host prefix in temporary manifest copies and makes Jellyfin fetch the unchanged ZIPs. It checks the server configuration and the reloaded Web form. Both builds use the same source at different assembly versions, so this covers the updater and settings persistence without testing a schema migration. The test does not contact a live GitHub release or verify a TV client.
 
 ## Local fixture checks
 

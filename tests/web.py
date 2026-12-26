@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 
-def sign_in(browser, base, name, passwords):
+def sign_in(browser, base, name, passwords, *, wait_for_control=True):
     page = browser.new_page(viewport={"width": 1360, "height": 880})
     page.set_default_timeout(60000)
     page.goto(base + "/web/")
@@ -13,7 +13,8 @@ def sign_in(browser, base, name, passwords):
     page.locator("#txtManualPassword").fill(passwords[name])
     page.get_by_role("button", name="Sign In", exact=True).click()
     page.wait_for_url("**/home*")
-    page.locator(".card:visible").filter(has_text="Control TV").first.wait_for()
+    if wait_for_control:
+        page.locator(".card:visible").filter(has_text="Control TV").first.wait_for()
     return page
 
 

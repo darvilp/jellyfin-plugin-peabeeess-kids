@@ -4,6 +4,20 @@ Private native channel prototype for Jellyfin 12.4.0. The main plugin supports t
 
 All catalog metadata and artwork come from PBS KIDS. The channel uses PBS series posters for shows and seasons and displays the PBS thumbnail for each episode. No separate metadata provider or API key is required. A missing image leaves Jellyfin’s default icon.
 
+## Jellyfin repository
+
+The repository is private. The following address will work **after the project goes public and the first release is published**.
+
+```text
+https://github.com/darvilp/jellyfin-plugin-peabeeess-kids/releases/latest/download/manifest.json
+```
+
+1. In Jellyfin Web, open **Dashboard → Plugins → Manage Repositories → New Repository**. Enter **Peabeeess Kids** and the URL above. Choose **Add**.
+2. Under **Plugins → Available**, open **Peabeeess Kids**, select **Install**, confirm and restart Jellyfin. The plugin should show **Active**.
+3. To check for a newer version, run **Dashboard → Scheduled Tasks → Update Plugins**. Restart Jellyfin to activate a pending upgrade. Keep the same repository URL across releases.
+
+For private testing, use the [local installation test](#build-and-verify). It creates a temporary repository and needs no GitHub credentials.
+
 ## Administrator controls
 
 In Jellyfin Web open **Dashboard → Plugins → Peabeeess Kids → Settings**. Enable the channel and press **Save and sync** to make it available. A new installation starts disabled. Playback uses the PBS-supplied HLS stream unless a valid server copy is available. Look under **My Media → PBS KIDS** and open a series, season and episode. Set channel visibility in the user's Jellyfin policy.
@@ -44,12 +58,24 @@ On Linux use the .NET 10 SDK, Docker, Python 3.10+, FFmpeg with libx264, AAC, dr
 
 ```sh
 dotnet test tests -c Release
+python -m unittest discover -s tests -p 'test_packaging.py'
 python tests/check_release.py
 python -u tests/smoke.py --web
 python -u tests/smoke.py --offline
 ```
 
-Only `dotnet publish src -c Release` produces the plugin for distribution. The release check inspects a fresh publish for local markers. There is no runtime switch to inject test shows into that assembly. The local project under `tests/Local` is non-publishable. It substitutes its own catalog and loopback origin for network services while compiling the same channel, authorization, sync, storage and settings code. Never install the local assembly on a live server.
+The release check runs the production packager in a temporary folder. It publishes only `src`, checks for local markers, and allows only `PeabeeessKids.dll` at the ZIP root. There is no runtime switch to inject test shows into that assembly. The local project under `tests/Local` is non-publishable. It substitutes its own catalog and loopback origin for network services while compiling the same channel, authorization, sync, storage and settings code. Never install the local assembly on a live server.
+
+After `dotnet test`, build two production packages and exercise Web installation, settings persistence and updates with Docker and Python Playwright. Each build needs an empty output directory.
+
+```sh
+work=$(mktemp -d)
+python tools/package_plugin.py 1.0.0.0 --output "$work/first"
+python tools/package_plugin.py 1.0.1.0 --output "$work/next"
+python -u tests/install.py "$work/first" "$work/next"
+```
+
+The packager writes a versioned ZIP and `manifest.json` to `dist/` by default. The manifest has a stable plugin ID, the pinned Jellyfin ABI, a timestamp, Jellyfin's required MD5 checksum of the ZIP and a URL tied to the exact release tag. It advertises one version. Older ZIPs stay attached to their original releases.
 
 The local smoke scripts use `tests/Local/bin/Release/net10.0/PeabeeessKids.Local.dll` built by the test command. They create disposable accounts, a synthetic origin and a control TV library, publish Jellyfin only on 127.0.0.1, and tear down the containers on exit. Use `--manual` in a private terminal for the generated URL and passwords. Press Enter to stop.
 
