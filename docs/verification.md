@@ -4,6 +4,14 @@ The tests used the .NET 10 SDK and disposable Jellyfin servers bound to loopback
 
 The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`), bundled Web 12.4.0, Jellyfin FFmpeg 8.1.3 and host FFmpeg 7.1.5. Chromium 156 ran headless via Python Playwright. A failed TLS check for Jellyfin's optional remote plugin manifest did not prevent loading the local plugin. TLS verification stayed enabled.
 
+## Download eligibility and long specials
+
+On December 27, 2026, I compared the 1,084 full episodes in the 43-series index with their current PBS program feeds. Every indexed ID had a matching MP4 redirect in the listing. An explicit null expiration date affected 472 episodes in 31 series, including every episode of 13 series. This was a metadata check. It did not transfer or verify all 1,084 videos.
+
+The longest listing was *Molly and the Great One (ASL)* under **Molly of Denali → Specials**. Its 815,458,662-byte MP4 exceeded the old 768 MiB cutoff. With a cache limit of 896 MiB and a 64 MiB reserve, a non-admin viewer used the episode heart in Jellyfin Web. The task saved one complete MP4. Jellyfin used the local file, FFprobe measured 51:40.93 and Chromium played just over two seconds at 1280 × 720. Syncing again left the inode and modification time unchanged. Removing the heart cleared the temporary copy.
+
+The updated build passed 73 .NET tests and four packaging tests. The storage checks cover rejection under a smaller administrator limit, length overflow, and playback source and inventory lookup for a large existing copy.
+
 ## Mister Rogers downloads and Favorites
 
 On December 27, 2026, the production build indexed 43 series including 16 episodes of *Mister Rogers’ Neighborhood*. The episode listings explicitly returned `null` for `expire_date`. Version 1.0.4.0 discarded the MP4 link for those listings. The new build checked the current program feed and followed the normal PBS redirect for each test. The [program feed](https://content.services.pbskids.org/v2/kidspbsorg/programs/mister-rogers/) also reported `downloadable_content: false` for the program. See [the access limitations](catalog.md) before enabling downloads.
@@ -15,7 +23,7 @@ On December 27, 2026, the production build indexed 43 series including 16 episod
 
 Both tests used temporary storage. No media was retained. The full series and TV clients were not tested.
 
-The candidate passed 71 .NET tests and four packaging tests. Jellyfin Web installed the published 1.0.4.0 ZIP from a loopback repository and upgraded it to 1.0.5.0 through **Update Plugins**. After each restart, the active DLL matched the corresponding ZIP. The channel, ASL mode, folder, retention and profile settings survived. The original 8,704 MiB maximum and 512 MiB reserve appeared as 8.5 GB and 0.5 GB.
+Before the long special fix, Jellyfin Web installed the published 1.0.4.0 ZIP from a loopback repository and upgraded it to a 1.0.5.0 candidate through **Update Plugins**. After each restart, the active DLL matched the corresponding ZIP. The channel, ASL mode, folder, retention and profile settings survived. The original 8,704 MiB maximum and 512 MiB reserve appeared as 8.5 GB and 0.5 GB.
 
 ## Storage safeguards
 

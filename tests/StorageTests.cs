@@ -70,6 +70,42 @@ public sealed class StorageTests : IDisposable
     }
 
     [Fact]
+    public async Task LongSpecialsUseTheConfiguredBudgetAndRemainVisibleAfterLoweringIt()
+    {
+        const long size = 815_458_662;
+        var store = new EpisodeStore(_root.FullName, limits: new(768 * StorageLimits.MiB, 0));
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent("0000ftyp0000"u8.ToArray()) };
+        response.Content.Headers.ContentType = new("video/mp4");
+        response.Content.Headers.ContentLength = size;
+        var now = DateTimeOffset.UtcNow;
+        var listing = new Listing("Special", 3100, now.AddDays(1));
+        var error = await Assert.ThrowsAsync<StorageLimitException>(() => store.Save(Episode, listing, response, default));
+        Assert.Equal(StorageLimitException.Quota, error.Message);
+        Assert.Empty(_root.GetFiles());
+
+        // A sparse file exercises the inventory and playback paths without shipping media.
+        using (var video = File.Create(Path.Combine(_root.FullName, Episode.Id + ".mp4")))
+            video.SetLength(size);
+        File.WriteAllText(Path.Combine(_root.FullName, Episode.Id + ".json"),
+            JsonSerializer.Serialize(new { listing.Title, listing.Seconds, listing.Expires, Size = size }));
+        Assert.Equal(size, Assert.Single(store.Inventory().Episodes).Bytes);
+        Assert.Equal(size, store.Get(Episode, now)!.Size);
+    }
+
+    [Fact]
+    public async Task DeclaredLengthCannotOverflowTheBudgetWithMetadata()
+    {
+        var store = new EpisodeStore(_root.FullName);
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent("0000ftyp0000"u8.ToArray()) };
+        response.Content.Headers.ContentType = new("video/mp4");
+        response.Content.Headers.ContentLength = long.MaxValue;
+        var listing = new Listing("Special", 3100, DateTimeOffset.UtcNow.AddDays(1));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.Save(Episode, listing, response, default));
+        Assert.Equal("Invalid MP4 size.", error.Message);
+        Assert.Empty(_root.GetFiles());
+    }
+
+    [Fact]
     public async Task MetadataUpdatesRespectQuota()
     {
         var root = _root.FullName;

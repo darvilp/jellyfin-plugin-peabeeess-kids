@@ -8,7 +8,6 @@ internal sealed record SavedEpisode(string Path, long Size, Listing Listing);
 // Only validated catalog IDs are used as file names. No redirects or stream URLs go into the sidecar.
 internal sealed class EpisodeStore(string root, bool customFolder = false, StorageLimits limits = default)
 {
-    private const long Limit = 768L * 1024 * 1024;
     private sealed record Details(string Title, int Seconds, DateTimeOffset Expires, long Size,
         string? Overview = null, string? SeriesOverview = null, string? Slug = null, string? SeriesTitle = null,
         int Season = 0, int Number = 0);
@@ -24,7 +23,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false, Stora
         foreach (var file in files.Where(f => f.Extension == ".json"))
         {
             var video = new FileInfo(Path.ChangeExtension(file.FullName, ".mp4"));
-            if (!video.Exists || video.LinkTarget is not null || video.Length is < 12 or > Limit)
+            if (!video.Exists || video.LinkTarget is not null || video.Length < 12)
                 continue;
             try
             {
@@ -90,7 +89,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false, Stora
             return null;
 
         var movie = new FileInfo(Movie(episode));
-        if (!movie.Exists || movie.Length is < 12 or > Limit)
+        if (!movie.Exists || movie.Length < 12)
             return null;
 
         try
@@ -206,7 +205,7 @@ internal sealed class EpisodeStore(string root, bool customFolder = false, Stora
         var headers = response.Content.Headers;
         if (!listing.Available(DateTimeOffset.UtcNow) || response.StatusCode != HttpStatusCode.OK
             || headers.ContentType?.MediaType != "video/mp4" || headers.ContentLength is not long size
-            || size is < 12 or > Limit)
+            || size < 12)
             throw new InvalidDataException("Expected an available, bounded MP4 response.");
 
         if (!Accessible)
@@ -218,6 +217,10 @@ internal sealed class EpisodeStore(string root, bool customFolder = false, Stora
         var details = new Details(listing.Title, listing.Seconds, listing.Expires, size, listing.Overview,
             listing.Series?.Overview, show?.Slug, show?.Title, show?.Season ?? 0, episode.Number);
         var metadata = JsonSerializer.SerializeToUtf8Bytes(details);
+        // Bound every transfer by its declared length and the volume budget.
+        // Reject an overflowing response before adding the sidecar to the total.
+        if (size > long.MaxValue - metadata.Length)
+            throw new InvalidDataException("Invalid MP4 size.");
         limits.Check(root, size + metadata.Length);
         try
         {

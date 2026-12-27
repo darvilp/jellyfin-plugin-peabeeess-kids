@@ -24,7 +24,7 @@ Under **Plugins → Available**, select **Peabeeess Kids**, install it and resta
 ### Manual installation
 
 1. Download the versioned plugin ZIP from [Releases](https://github.com/darvilp/jellyfin-plugin-peabeeess-kids/releases/latest). For a test build, open the successful [GitHub Actions run](https://github.com/darvilp/jellyfin-plugin-peabeeess-kids/actions/workflows/release.yml) and extract the **jellyfin-plugin** artifact to find this ZIP. You can also [build it locally](docs/development.md).
-2. Stop Jellyfin. Extract `PeabeeessKids.dll` from the plugin ZIP into its own folder under the server's plugins directory, for example `plugins/Peabeeess Kids_1.0.4.0/`. For a manual upgrade, move the previous plugin folder outside the plugins directory first. Keep your configuration and downloads in place.
+2. Stop Jellyfin. Extract `PeabeeessKids.dll` from the plugin ZIP into its own folder under the server's plugins directory, for example `plugins/Peabeeess Kids_1.0.5.0/`. For a manual upgrade, move the previous plugin folder outside the plugins directory first. Keep your configuration and downloads in place.
 3. Start Jellyfin and confirm **Peabeeess Kids** is active under **Dashboard → Plugins**.
 
 ### Enable the channel
@@ -67,7 +67,7 @@ The server stores one copy per episode. If you favorite a season and one episode
 | Maximum cache size | 20 GB | Counts managed videos, metadata, artwork and partial transfers |
 | Minimum free space | 2 GB | Leaves space on the download volume for other uses |
 
-Enter whole or fractional GB, for example **0.5**. Each GB in these controls is 1 GiB (1,024 MiB). Jellyfin keeps the original whole-MiB settings on disk. Set either field to **0** to disable that limit. Each MP4 also has a fixed 768 MiB maximum. If the next write would exceed a limit, sync pauses new downloads and reports why. Lowering a limit never evicts existing episodes. Normal retention and deselection cleanup still apply.
+Enter whole or fractional GB, for example **0.5**. Each GB in these controls is 1 GiB (1,024 MiB). Jellyfin keeps the original whole-MiB settings on disk. Set either field to **0** to disable that limit. Long specials use the same space budget as other episodes. Sync checks the declared file size and available space before writing. If the next write would exceed a limit, sync pauses new downloads and reports why. Lowering a limit never evicts existing episodes. Normal retention and deselection cleanup still apply.
 
 Choose **Refresh status** to see usage, disk space and the last sync result. Expand **downloaded episodes** to see titles and video sizes, including hidden copies. Total usage also includes supporting files. After making space or adjusting limits, choose **Save and sync** to retry. Sync also runs at startup, every six hours and when an eligible favorite changes.
 

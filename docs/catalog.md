@@ -36,7 +36,7 @@ The [PBS KIDS download FAQ](https://help.pbs.org/support/solutions/articles/1200
 
 The [space checks](../src/DownloadStorage.cs) use logical file lengths in the active folder, including managed partial files. Artwork, episode metadata and MP4 files count toward the maximum. Jellyfin's separate caches and the discovery index do not count. The free-space check includes other users of the same disk. It measures the destination volume during a folder move.
 
-A sync checks the declared video size and serialized metadata before writing, checks free space again every 4 MiB and checks before committing. Optional artwork has its own check. A storage error pauses further writes for that pass, reports a failed sync and leaves completed copies under the existing retention policy. The next sync retries eligible downloads. The reserve is a safety margin. Other processes can consume space between checks.
+A sync checks the declared video size and serialized metadata before writing, checks free space again every 4 MiB and checks before committing. There is no separate size cutoff for long specials. Even when both limits are disabled, the full transfer must fit on the volume. Sync rejects missing lengths, overflow, partial or oversized responses, and transfers that exceed 15 minutes. Optional artwork has its own check. A storage error pauses further writes for that pass, reports a failed sync and leaves completed copies under the existing retention policy. The next sync retries eligible downloads. The reserve is a safety margin. Other processes can consume space between checks.
 
 ## Storage and client controls
 
