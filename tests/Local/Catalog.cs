@@ -38,7 +38,11 @@ internal static class Catalog
     internal static readonly Show[] Shows =
     [
         new("orbit", "Orbit Workshop", 1, Episodes("orbit")),
-        new("reef", "Reef Rangers", 1, Episodes("reef"))
+        new("reef", "Reef Rangers", 1, Episodes("reef")),
+        new("reef", "Reef Rangers", 2, [
+            new("reef-cove", 1, new Listing("Coral Cove", 360, DateTimeOffset.MaxValue)),
+            new("reef-open", 2, new Listing("Open Water", 360, DateTimeOffset.MaxValue))
+        ])
     ];
 
     internal static DynamicImageResponse ChannelImage(ImageType type) =>
@@ -62,7 +66,7 @@ internal static class Catalog
     internal static Task<Dictionary<string, Listing>> CurrentListings(Show show, CancellationToken token)
     {
         var listings = new Dictionary<string, Listing>();
-        foreach (var episode in show.Episodes)
+        foreach (var episode in Shows.Where(s => s.Slug == show.Slug).SelectMany(s => s.Episodes))
             if (GetEpisode(show, episode) is { } listing)
                 listings.Add(episode.MediaId, listing);
         return Task.FromResult(listings);

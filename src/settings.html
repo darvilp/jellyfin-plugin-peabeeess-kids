@@ -37,15 +37,15 @@
                 </section>
                 <div style="display:flex;gap:1.5em;flex-wrap:wrap">
                     <div style="flex:1 1 14em">
-                        <label for="kidsMaximum">Maximum cache size (MiB)</label>
-                        <input is="emby-input" type="number" id="kidsMaximum" min="0" max="2147483647" step="1" required aria-describedby="kidsSpaceHelp" />
+                        <label for="kidsMaximum">Maximum cache size (GB)</label>
+                        <input is="emby-input" type="number" id="kidsMaximum" min="0" step="any" required aria-describedby="kidsSpaceHelp" />
                     </div>
                     <div style="flex:1 1 14em">
-                        <label for="kidsReserve">Minimum free space (MiB)</label>
-                        <input is="emby-input" type="number" id="kidsReserve" min="0" max="2147483647" step="1" required aria-describedby="kidsSpaceHelp" />
+                        <label for="kidsReserve">Minimum free space (GB)</label>
+                        <input is="emby-input" type="number" id="kidsReserve" min="0" step="any" required aria-describedby="kidsSpaceHelp" />
                     </div>
                 </div>
-                <p id="kidsSpaceHelp" class="fieldDescription" style="margin-bottom:1.5em">1,024 MiB = 1 GiB. Enter 0 to turn off either limit. If the next download would exceed a limit, sync pauses new downloads and keeps existing copies under your retention rules. Make space or raise the maximum, then save to retry.</p>
+                <p id="kidsSpaceHelp" class="fieldDescription" style="margin-bottom:1.5em">Enter GB, including fractions such as 0.5. Each GB here is 1 GiB (1,024 MiB). Enter 0 to disable either limit. If a limit is reached, sync pauses new downloads. Make space or adjust the limit, then save to retry.</p>
                 <div class="inputContainer">
                     <div style="display:flex;align-items:end;gap:.5em">
                         <div style="flex:1;min-width:0">
@@ -60,24 +60,24 @@
                     <p id="kidsMove" role="note" hidden></p>
                 </div>
                 <h3>Offline series</h3>
-                <p>This list includes all series. Each selection downloads eligible episodes that match the ASL setting across all seasons, including new episodes as they appear. A series can use several GB. Episodes without a known expiry are streaming only.</p>
+                <p>Select a series to download eligible episodes across all seasons, including new episodes that match the ASL setting. A series can use several GB. Download only where authorized.</p>
                 <p id="kidsCatalog" aria-live="polite"></p>
                 <div class="inputContainer">
                     <label for="kidsFilter">Find a series</label>
                     <input is="emby-input" type="search" id="kidsFilter" autocomplete="off" />
                 </div>
                 <div id="kidsShows" style="max-height:19em;overflow:auto"></div>
-                <h3>Download favorite series</h3>
-                <p>Choose whose PBS KIDS series favorites to download, including existing favorites. Users need access to the series and permission to play and download media.</p>
+                <h3>Download favorites</h3>
+                <p>Choose whose PBS KIDS favorites to download, including existing favorites. Users need access to the item and permission to play and download media.</p>
                 <div id="kidsFavoriteUsers"></div>
-                <p>Use the heart on a series to trigger a sync. Season and episode favorites have no effect. Jellyfin keeps one shared copy per episode while any selected user has the series in Favorites or the series is checked above.</p>
+                <p>Use the heart on a series for all seasons, a season for that season, or an episode for just that episode. Series and season favorites include new eligible episodes. Overlapping requests share one copy.</p>
                 <h3>Download retention</h3>
                 <label class="checkboxContainer">
                     <input is="emby-checkbox" type="checkbox" id="kidsKeepAfterExpiry" aria-describedby="kidsRetentionHelp" />
                     <span>Keep downloads after they expire or leave the catalog</span>
                 </label>
-                <p id="kidsRetentionHelp">Enable only for episodes you have permission to keep. Saved episodes stay playable while the series is selected or favorited by an eligible user. New downloads still require a current listing.</p>
-                <p>Unchecking this option restores catalog cleanup on the next sync. Removing the last selection and favorite still deletes the series. Disabling the channel clears selections and removes all downloads.</p>
+                <p id="kidsRetentionHelp">Enable only for episodes you have permission to keep. New downloads still require a current listing. Uncheck to restore catalog cleanup on the next sync.</p>
+                <p>Sync removes an episode when no selected user favorites it, its season or its series and the series is unchecked above. This applies even with retention enabled. Disabling the channel clears selections and removes all downloads.</p>
                 <p>Saving queues a sync. Jellyfin checks again at startup and every six hours. Existing playback links may last up to five minutes.</p>
                 <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save and sync</button>
                 <p role="status" aria-live="polite"></p>
@@ -97,6 +97,15 @@
             const move = page.querySelector('#kidsMove');
             const maximum = page.querySelector('#kidsMaximum');
             const reserve = page.querySelector('#kidsReserve');
+            // Keep the existing integer MiB configuration. Four decimal places
+            // distinguish adjacent MiB values, including old custom limits.
+            const toGB = mib => Number((mib / 1024).toFixed(4));
+            const toMiB = field => field.valueAsNumber === 0 ? 0 : Math.max(1, Math.round(field.valueAsNumber * 1024));
+            maximum.max = reserve.max = 2147483647 / 1024;
+            function displayLimits(options) {
+                maximum.value = toGB(options.MaximumCacheMiB ?? options.maximumCacheMiB);
+                reserve.value = toGB(options.MinimumFreeMiB ?? options.minimumFreeMiB);
+            }
             const refresh = page.querySelector('#kidsRefresh');
             const warning = page.querySelector('#kidsWarning');
             const capacity = page.querySelector('#kidsCapacity');
@@ -264,8 +273,7 @@
                         ApiClient.getPluginConfiguration(pluginId), ApiClient.getUsers()
                     ]);
                     displayFolder(options);
-                    maximum.value = options.MaximumCacheMiB ?? options.maximumCacheMiB;
-                    reserve.value = options.MinimumFreeMiB ?? options.minimumFreeMiB;
+                    displayLimits(options);
                     displayDownloads(options);
                     browse.hidden = !window.Dashboard?.DirectoryBrowser;
                     browse.disabled = browse.hidden;
@@ -298,8 +306,8 @@
                         EnableChannel: enabled.checked,
                         AslEpisodes: asl.value,
                         KeepAfterExpiry: keep.checked,
-                        MaximumCacheMiB: maximum.valueAsNumber,
-                        MinimumFreeMiB: reserve.valueAsNumber,
+                        MaximumCacheMiB: toMiB(maximum),
+                        MinimumFreeMiB: toMiB(reserve),
                         OfflineFolder: folder.value.trim(),
                         OfflineSeries: checked(shows),
                         FavoriteUserIds: checked(profiles)
@@ -309,6 +317,7 @@
                     status.textContent = 'Saved. Check Sync offline series under Scheduled Tasks for progress.';
                     const latest = await ApiClient.getPluginConfiguration(pluginId);
                     displayFolder(latest);
+                    displayLimits(latest);
                     displayDownloads(latest, true);
                     displaySeries(latest, latest.OfflineSeries ?? latest.offlineSeries ?? []);
                 } catch (error) {

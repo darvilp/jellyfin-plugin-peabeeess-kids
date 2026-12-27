@@ -123,7 +123,14 @@ internal static partial class Catalog
             {
                 if (ReadNumber(result, $"v{i}", id) is not { } numbers)
                     continue;
-                var info = candidates[id] with { Series = null, Redirect = null, Download = null };
+                // The browse cache lifetime is not a media expiry. Never write the
+                // temporary 12-hour cutoff to a downloaded episode's metadata.
+                var listing = candidates[id];
+                var info = listing with
+                {
+                    Expires = listing.Expires == DateTimeOffset.MaxValue ? now.AddHours(12) : listing.Expires,
+                    Series = null, Redirect = null, Download = null
+                };
                 episodes.Add((numbers.Season, new Episode(id, numbers.Number, info)));
             }
         }

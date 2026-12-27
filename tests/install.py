@@ -111,14 +111,18 @@ def configure(page, admin):
     form.get_by_text("Enable the PBS KIDS channel", exact=True).click()
     form.locator("#kidsFolder").fill(FOLDER)
     if form.locator("#kidsMaximum").count():
-        form.locator("#kidsMaximum").fill("8192")
-        form.locator("#kidsReserve").fill("512")
+        # Exercise both the original MiB form and its GB replacement on upgrade.
+        gb = form.get_by_label("Maximum cache size (GB)", exact=True).count()
+        form.locator("#kidsMaximum").fill("8.5" if gb else "8704")
+        form.locator("#kidsReserve").fill("0.5" if gb else "512")
     form.get_by_text("Keep downloads after they expire or leave the catalog", exact=True).click()
     form.locator("#kidsFavoriteUsers").get_by_text("setup", exact=True).click()
     form.get_by_role("button", name="Save and sync").click()
     form.get_by_role("status").filter(has_text="Saved. Check").wait_for()
     wait_until(lambda: admin.api(CONFIG)["ActiveOfflineFolder"] == FOLDER)
     saved = admin.api(CONFIG)
+    if "MaximumCacheMiB" in saved:
+        assert (saved["MaximumCacheMiB"], saved["MinimumFreeMiB"]) == (8704, 512)
     assert saved["EnableChannel"] and saved["KeepAfterExpiry"]
     assert saved["FavoriteUserIds"] == [admin.user["Id"]] and saved["OfflineSeries"] == []
     return saved
@@ -191,8 +195,8 @@ def exercise(browser, base, server, repo, baseline, candidate):
     assert form.locator("#enableKids").is_checked() and form.locator("#kidsKeepAfterExpiry").is_checked()
     assert form.get_by_role("radio", name="All", exact=True).is_checked()
     assert form.locator("#kidsFolder").input_value() == FOLDER
-    assert form.locator("#kidsMaximum").input_value() == str(current["MaximumCacheMiB"])
-    assert form.locator("#kidsReserve").input_value() == str(current["MinimumFreeMiB"])
+    assert float(form.get_by_label("Maximum cache size (GB)").input_value()) == current["MaximumCacheMiB"] / 1024
+    assert float(form.get_by_label("Minimum free space (GB)").input_value()) == current["MinimumFreeMiB"] / 1024
     assert form.locator("#kidsFavoriteUsers label:has(input:checked) span").all_text_contents() == ["setup"]
     print("Web install and Update Plugins passed. Channel, download folder, retention and favorite user preserved.")
 

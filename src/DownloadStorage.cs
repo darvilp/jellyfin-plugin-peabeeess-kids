@@ -5,7 +5,7 @@ namespace PeabeeessKids;
 
 internal sealed class StorageLimitException(string message) : IOException(message)
 {
-    internal const string Quota = "Cache limit reached. Raise the maximum or deselect a series, then retry sync.";
+    internal const string Quota = "Cache limit reached. Raise the maximum or remove download requests, then retry sync.";
     internal const string Reserve = "Free-space reserve reached. Free disk space or lower the reserve, then retry sync.";
     internal const string Unknown = "Could not measure download storage. Check the mount and folder permissions.";
 }

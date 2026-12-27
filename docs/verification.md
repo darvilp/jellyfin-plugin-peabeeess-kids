@@ -4,6 +4,19 @@ The tests used the .NET 10 SDK and disposable Jellyfin servers bound to loopback
 
 The prototype used `jellyfin/jellyfin:12.4` (digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`), bundled Web 12.4.0, Jellyfin FFmpeg 8.1.3 and host FFmpeg 7.1.5. Chromium 156 ran headless via Python Playwright. A failed TLS check for Jellyfin's optional remote plugin manifest did not prevent loading the local plugin. TLS verification stayed enabled.
 
+## Mister Rogers downloads and Favorites
+
+On December 27, 2026, the production build indexed 43 series including 16 episodes of *Mister Rogers’ Neighborhood*. The episode listings explicitly returned `null` for `expire_date`. Version 1.0.4.0 discarded the MP4 link for those listings. The new build checked the current program feed and followed the normal PBS redirect for each test. The [program feed](https://content.services.pbskids.org/v2/kidspbsorg/programs/mister-rogers/) also reported `downloadable_content: false` for the program. See [the access limitations](catalog.md) before enabling downloads.
+
+| Jellyfin Web action | Result on an isolated 12.4.0 server |
+| --- | --- |
+| An opted-in viewer favorited *Mistakes: Daniel and Lady Aberlin* with no series selected. | One MP4, 469,869,025 bytes, duration 28:26. PlaybackInfo chose the local file. A second sync preserved its inode and modification time. Removing the heart cleared it. |
+| An administrator selected only *Mister Rogers’ Neighborhood* and clicked **Save and sync**. | *Talk About Divorce: A Boy in a Wheelchair Visits* downloaded at 391,476,400 bytes. The deliberately low 640 MiB cap stopped the next file with a cache limit warning. Chromium played more than two seconds from the first local file at 1280 × 720. Deselecting the series cleared it. |
+
+Both tests used temporary storage. No media was retained. The full series and TV clients were not tested.
+
+The candidate passed 71 .NET tests and four packaging tests. Jellyfin Web installed the published 1.0.4.0 ZIP from a loopback repository and upgraded it to 1.0.5.0 through **Update Plugins**. After each restart, the active DLL matched the corresponding ZIP. The channel, ASL mode, folder, retention and profile settings survived. The original 8,704 MiB maximum and 512 MiB reserve appeared as 8.5 GB and 0.5 GB.
+
 ## Storage safeguards
 
 The storage build passed 67 .NET tests and four packaging tests. The Jellyfin Web upgrade check used the previous ASL package (`1.0.2.0`) and a private test build (`1.0.3.0`). The new limits defaulted to 20 GiB for the cache and 2 GiB for the reserve. The existing folder, channel, retention and profile settings survived the upgrade.
@@ -30,7 +43,7 @@ The two non-admin accounts both had access to **Control TV**, an ordinary TV lib
 
 | Check | Server and API | Jellyfin Web |
 | --- | --- | --- |
-| Tile and browse | Viewer received the channel in Channels and UserViews. Two series, one season each, four episodes. PNG artwork returned at every level. | My Media showed the channel separately from Control TV. Opened Orbit Workshop, Season 1 and both episode listings on a new server. |
+| Tile and browse | Viewer received the channel in Channels and UserViews. Two series, three seasons, six episodes. PNG artwork returned at every level. | My Media showed the channel separately from Control TV. Opened Orbit Workshop, Season 1 and both episode listings on a new server. |
 | Playback | PlaybackInfo selected the synthetic HLS. FFmpeg decoded audio and video from the segment returned through Jellyfin's master and media playlists. | Season Play started Many Moons. Seeking near the end worked. Jellyfin transcoded video and copied AAC audio. |
 | Global search | Startup indexing found Orbit Workshop before browsing. Both recursive Items and Search Hints found Many Moons for the viewer. The control was searchable after its library scan. | Searching for Workshop found both shows for the viewer and only Control Workshop for the restricted account. |
 | Favorites and resume | Both sources appeared in favorites. Playback reports at 120 seconds put both in Resume. Marking them played removed both. The channel favorite survived restart. | Clicking the series heart added and removed a favorite in the offline check. Resume was checked via API. |
@@ -111,7 +124,9 @@ The [local test](../tests/offline.py) set one saved episode’s expiry in the pa
 
 In the earlier Favorites check, the PBS-only admin page listed the demo accounts with neither opted in. Selecting just one persisted across **Save and sync**, a folder change and a page reload. No PBS media was downloaded for this check.
 
-The [offline test](../tests/offline.py) used a separate fixture server. An administrator enabled two non-admin profiles in **Download favorite series** with no manual series checked. A viewer clicked the heart on the series page in Web. The task ran and PlaybackInfo changed from HLS to a local MP4. The second profile favorited the same series via API. Removing the first heart in Web kept the shared files. Removing the last series heart for another show removed just that show despite an episode favorite. An unenrolled account’s favorite did not count.
+The [offline test](../tests/offline.py) uses two non-admin profiles in **Download favorites** with no manual series checked. A viewer used Web hearts to request one episode, then its season. The second profile favorited the whole series, adding the second season. Removing those broader requests left the original episode with the same inode and modification time. Removing the last heart cleared it. A series heart in Web also queued a download. Another eligible account's favorite kept the shared files when the first account removed its heart. An unenrolled account’s favorite did not count.
+
+Switching ASL modes can temporarily hide items. In one run, Jellyfin's season detail API returned an empty heart immediately after the season reappeared. The stored favorite and files were intact. The Favorites list returned both the season and the episode in a follow-up check, and both survived restart and another sync.
 
 Opting out the remaining profile released its files and preserved its favorite. Opting it back in picked up the existing heart. Revoking channel access excluded that profile on sync and restoring access made it eligible again. A favorite alone kept the downloads through a folder move, restart and Web playback without the origin. Manually selecting the series then kept it after the last opted-in profile removed its heart. Unchecking the manual selection removed the files.
 
@@ -145,4 +160,4 @@ No Android TV emulator or physical TV was available. Use a disposable instance a
 2. Favorite the episode, stop at two minutes and reopen it. Check resume, search and Favorites. Repeat with Control TV.
 3. Finish episode one with autoplay on, then off. Check episode two and global versus series Next Up. Check that the last episode stops. Do not assume the standalone app's cap.
 4. Switch to restricted. Confirm the tile, search result and prior playback are inaccessible and the control still plays.
-5. With the viewer opted in and no manual selection, use the series heart on TV. Check the server task and saved file, then remove the heart and check cleanup. Repeat with a second eligible favorite to confirm retention.
+5. With the viewer opted in and no manual selection, favorite one episode, its season and then the series. After each sync check the server inventory for the expected episodes and no duplicates. Remove the hearts in reverse order. Verify another profile's request keeps its copy.

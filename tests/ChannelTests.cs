@@ -27,25 +27,29 @@ public class ChannelTests
             Assert.Empty(show.ProviderIds);
             Assert.Equal($"Explore {show.Name}.", show.Overview);
             Assert.True(keys.Add(show.Id));
-            var season = Assert.Single(await Children(show.Id));
-            Assert.True(keys.Add(season.Id));
-            Assert.Equal(ChannelFolderType.Season, season.FolderType);
-            Assert.Equal(1, season.IndexNumber);
-            Assert.Equal(show.ImageUrl, season.ImageUrl);
-            var episodes = await Children(season.Id);
-            Assert.Equal([1, 2], episodes.Select(e => e.IndexNumber));
-            Assert.Equal(episodes.Select(e => e.Id), (await Children(season.Id)).Select(e => e.Id));
-            foreach (var episode in episodes)
+            var seasons = await Children(show.Id);
+            Assert.Equal(show.Id == "peabeeess-reef" ? new[] { 1, 2 } : new[] { 1 },
+                seasons.Select(season => season.IndexNumber!.Value));
+            foreach (var season in seasons)
             {
-                Assert.True(keys.Add(episode.Id));
-                Assert.Equal(ChannelMediaContentType.Episode, episode.ContentType);
-                Assert.Equal(ChannelMediaType.Video, episode.MediaType);
-                Assert.Equal(show.Name, episode.SeriesName);
-                Assert.Equal(season.IndexNumber, episode.ParentIndexNumber);
-                Assert.Equal(TimeSpan.FromMinutes(6).Ticks, episode.RunTimeTicks);
-                var source = Assert.Single(episode.MediaSources);
-                Assert.Equal(MediaSourceType.Placeholder, source.Type);
-                Assert.Null(source.Path);
+                Assert.True(keys.Add(season.Id));
+                Assert.Equal(ChannelFolderType.Season, season.FolderType);
+                Assert.Equal(show.ImageUrl, season.ImageUrl);
+                var episodes = await Children(season.Id);
+                Assert.Equal([1, 2], episodes.Select(e => e.IndexNumber));
+                Assert.Equal(episodes.Select(e => e.Id), (await Children(season.Id)).Select(e => e.Id));
+                foreach (var episode in episodes)
+                {
+                    Assert.True(keys.Add(episode.Id));
+                    Assert.Equal(ChannelMediaContentType.Episode, episode.ContentType);
+                    Assert.Equal(ChannelMediaType.Video, episode.MediaType);
+                    Assert.Equal(show.Name, episode.SeriesName);
+                    Assert.Equal(season.IndexNumber, episode.ParentIndexNumber);
+                    Assert.Equal(TimeSpan.FromMinutes(6).Ticks, episode.RunTimeTicks);
+                    var source = Assert.Single(episode.MediaSources);
+                    Assert.Equal(MediaSourceType.Placeholder, source.Type);
+                    Assert.Null(source.Path);
+                }
             }
         }
     }

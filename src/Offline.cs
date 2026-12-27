@@ -78,17 +78,19 @@ public sealed class Settings : BasePluginConfiguration
         }
     }
 
-    internal bool Selected(Show show, IReadOnlySet<string>? favorites = null) => EnableChannel &&
+    internal bool Selected(Show show, Episode episode, IReadOnlySet<FavoriteKey>? favorites = null) => EnableChannel &&
         (OfflineSeries?.Contains(show.Slug) == true ||
-         (FavoriteUserIds is { Length: > 0 } && favorites?.Contains(show.SeriesId) == true));
+         (FavoriteUserIds is { Length: > 0 } && favorites is not null &&
+          (favorites.Contains(FavoriteKey.Series(show)) || favorites.Contains(FavoriteKey.Season(show)) ||
+           favorites.Contains(FavoriteKey.Episode(episode)))));
 }
 
 public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
 {
     private readonly ITaskManager _tasks;
     private readonly IUserDataManager _userData;
-    private readonly SeriesFavorites _favorites;
-    private HashSet<string>? _favoriteSeries;
+    private readonly ChannelFavorites _favorites;
+    private HashSet<FavoriteKey>? _favoriteItems;
     internal static Plugin? Instance { get; private set; }
     internal static bool Enabled => Instance?.Configuration.EnableChannel ?? Catalog.EnabledByDefault;
     internal static AslMode AslEpisodes => Instance?.Configuration.AslEpisodes ?? AslMode.All;
@@ -113,7 +115,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
         _tasks = tasks;
         _cache = cache;
         _userData = userData;
-        _favorites = new SeriesFavorites(library, users, userData, database);
+        _favorites = new ChannelFavorites(library, users, userData, database);
         DefaultFolder = Path.Combine(paths.DataPath, "peabeeess-kids", "offline");
         Instance = this;
         Catalog.Initialize(Path.GetDirectoryName(DefaultFolder)!, Store);
@@ -137,17 +139,17 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     internal void InvalidateFavorites()
     {
         lock (_settingsLock)
-            _favoriteSeries = null;
+            _favoriteItems = null;
     }
 
-    internal bool Selected(Show show)
+    internal bool Selected(Show show, Episode episode)
     {
         lock (_settingsLock)
         {
             var settings = Configuration;
-            if (settings.EnableChannel && settings.FavoriteUserIds is { Length: > 0 } && !settings.Selected(show))
-                _favoriteSeries ??= _favorites.Read(settings.FavoriteUserIds);
-            return settings.Selected(show, _favoriteSeries);
+            if (settings.EnableChannel && settings.FavoriteUserIds is { Length: > 0 } && !settings.Selected(show, episode))
+                _favoriteItems ??= _favorites.Read(settings.FavoriteUserIds);
+            return settings.Selected(show, episode, _favoriteItems);
         }
     }
 
@@ -156,7 +158,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
     public override string Description => "Browse PBS KIDS episodes and manage offline copies on this server.";
 
     internal SavedEpisode? Saved(Show show, Episode episode) =>
-        Selected(show) ? Store.Get(episode, DateTimeOffset.UtcNow, Configuration.KeepAfterExpiry) : null;
+        Selected(show, episode) ? Store.Get(episode, DateTimeOffset.UtcNow, Configuration.KeepAfterExpiry) : null;
 
     internal void Remove(Episode episode)
     {
@@ -199,7 +201,7 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IDisposable
                 ? null : current.ActiveOfflineFolder;
             try
             {
-                _favoriteSeries = null;
+                _favoriteItems = null;
                 base.UpdateConfiguration(next);
             }
             catch
@@ -272,7 +274,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
     public string Key => "PeabeeessKidsOffline";
     public string Name => "Sync offline series";
     public string Category => "Peabeeess Kids";
-    public string Description => "Refresh the PBS KIDS catalog and sync selected series and users’ favorites.";
+    public string Description => "Refresh the PBS KIDS catalog and sync selected series and favorite series, seasons and episodes.";
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
         [new() { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(6).Ticks },
@@ -372,10 +374,12 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
                 // No listing or media request is needed for a retained local copy.
                 if (!deferDownloads && (!storagePaused || saved is not null) && Catalog.Confirmed(show) &&
                     (saved is not null || episode.Info is null || Plugin.AslEpisodes.Includes(episode.Info.Title)) &&
-                    (saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show))
+                    (saved is null || !plugin.Configuration.KeepAfterExpiry) && plugin.Selected(show, episode))
                 {
                     Listing? listing = null;
-                    if (Catalog.Listed(episode))
+                    // Revalidate the current listing even if the cached browse window
+                    // elapsed. Only a confirmed removal has no indexed metadata.
+                    if (episode.Info is not null)
                     {
                         if (!listings.TryGetValue(show.Slug, out var request))
                             listings[show.Slug] = request = Catalog.CurrentListings(show, cancellationToken);
@@ -408,7 +412,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
         var saved = plugin.Saved(show, episode);
         if (saved is not null && plugin.Configuration.KeepAfterExpiry)
             return;
-        if (listing?.Download is null || !plugin.Selected(show))
+        if (listing?.Download is null || !plugin.Selected(show, episode))
         {
             plugin.Remove(episode);
             return;
@@ -429,7 +433,7 @@ public sealed class OfflineTask(IChannelManager channels) : IScheduledTask
             plugin.InvalidateSource(episode);
         }
         await plugin.Store.CacheArtwork(episode, listing, token);
-        if (!plugin.Selected(show))
+        if (!plugin.Selected(show, episode))
             plugin.Remove(episode);
     }
 }

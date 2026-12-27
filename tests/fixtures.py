@@ -34,6 +34,6 @@ def generate(directory: Path):
         playlist = fixtures / f"video{number}.m3u8"
         ffmpeg("-i", movie, "-c", "copy", "-f", "hls", "-hls_time", "6", "-hls_playlist_type",
                "vod", "-hls_segment_filename", fixtures / f"video{number}-%03d.ts", playlist)
-        for episode in [("orbit-moons", "reef-tide"), ("orbit-rings", "reef-kelp")][number - 1]:
+        for episode in [("orbit-moons", "reef-tide", "reef-cove"), ("orbit-rings", "reef-kelp", "reef-open")][number - 1]:
             (fixtures / f"peabeeess-{episode}.mp4").hardlink_to(movie)
             shutil.copyfile(playlist, fixtures / f"peabeeess-{episode}-v1.m3u8")

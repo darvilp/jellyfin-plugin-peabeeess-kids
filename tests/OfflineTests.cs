@@ -25,8 +25,8 @@ public class OfflineTests
         Assert.Empty(settings.AvailableSeries);
         settings.EnableChannel = true;
         settings.OfflineSeries = ["wild-kratts"];
-        Assert.True(settings.Selected(First));
-        Assert.False(settings.Selected(Second));
+        Assert.True(settings.Selected(First, First.Episodes[0]));
+        Assert.False(settings.Selected(Second, Second.Episodes[0]));
     }
 
     [Theory]
@@ -48,16 +48,69 @@ public class OfflineTests
         var first = First;
         var second = Second;
         var settings = new Settings { EnableChannel = true, OfflineSeries = [first.Slug] };
-        var favorites = new HashSet<string> { second.SeriesId };
-        Assert.False(settings.Selected(second, favorites));
+        var favorites = new HashSet<FavoriteKey> { FavoriteKey.Series(second) };
+        Assert.False(settings.Selected(second, second.Episodes[0], favorites));
         settings.FavoriteUserIds = [Guid.NewGuid()];
-        Assert.True(settings.Selected(first, favorites));
-        Assert.True(settings.Selected(second, favorites));
+        Assert.True(settings.Selected(first, first.Episodes[0], favorites));
+        Assert.True(settings.Selected(second, second.Episodes[0], favorites));
         settings.OfflineSeries = [];
-        Assert.False(settings.Selected(first, favorites));
-        Assert.True(settings.Selected(second, favorites));
+        Assert.False(settings.Selected(first, first.Episodes[0], favorites));
+        Assert.True(settings.Selected(second, second.Episodes[0], favorites));
         settings.EnableChannel = false;
-        Assert.False(settings.Selected(second, favorites));
+        Assert.False(settings.Selected(second, second.Episodes[0], favorites));
+    }
+
+    [Fact]
+    public void HeartsMatchTheExactEpisodeSeasonOrWholeSeries()
+    {
+        var settings = new Settings { EnableChannel = true, FavoriteUserIds = [Guid.NewGuid()] };
+        var other = new Episode("123", Item.Number); // A different edition with the same episode number.
+        var next = First with { Season = 2, Episodes = [new("124", 1)] };
+        var favorites = new HashSet<FavoriteKey> { FavoriteKey.Episode(Item) };
+        Assert.True(settings.Selected(First, Item, favorites));
+        Assert.False(settings.Selected(First, other, favorites));
+        Assert.False(settings.Selected(next, next.Episodes[0], favorites));
+
+        favorites.Add(FavoriteKey.Season(First));
+        Assert.True(settings.Selected(First, other, favorites));
+        Assert.False(settings.Selected(next, next.Episodes[0], favorites));
+        Assert.False(settings.Selected(Second with { Season = 1 }, Second.Episodes[0], favorites));
+        favorites.Add(FavoriteKey.Series(First));
+        Assert.True(settings.Selected(next, next.Episodes[0], favorites));
+        Assert.False(settings.Selected(Second, Second.Episodes[0], favorites));
+
+        favorites.Remove(FavoriteKey.Season(First));
+        Assert.True(settings.Selected(First, other, favorites));
+        favorites.Remove(FavoriteKey.Series(First));
+        Assert.True(settings.Selected(First, Item, favorites));
+        Assert.False(settings.Selected(First, other, favorites));
+        settings.FavoriteUserIds = [];
+        Assert.False(settings.Selected(First, Item, favorites));
+    }
+
+    [Fact]
+    public void AdminSelectionAndSpecialsHeartCoverNewEpisodesWithoutMatchingOtherSeasons()
+    {
+        var specials = First with { Season = 0 };
+        var settings = new Settings { EnableChannel = true, FavoriteUserIds = [Guid.NewGuid()], OfflineSeries = [First.Slug] };
+        var favorites = new HashSet<FavoriteKey> { FavoriteKey.Season(specials) };
+        var later = new Episode("1234", 0);
+        Assert.True(settings.Selected(First, Item, favorites));
+        settings.OfflineSeries = [];
+        Assert.True(settings.Selected(specials, later, favorites));
+        Assert.False(settings.Selected(First, Item, favorites));
+        settings.EnableChannel = false;
+        Assert.False(settings.Selected(specials, later, favorites));
+    }
+
+    [Fact]
+    public void SameExternalIdAtAnotherLevelCannotExpandAnEpisodeRequest()
+    {
+        var show = First with { Slug = Item.MediaId };
+        var settings = new Settings { EnableChannel = true, FavoriteUserIds = [Guid.NewGuid()] };
+        var favorites = new HashSet<FavoriteKey> { FavoriteKey.Episode(Item) };
+        Assert.True(settings.Selected(show, Item, favorites));
+        Assert.False(settings.Selected(show, new Episode("789", 2), favorites));
     }
 
     [Fact]
@@ -65,14 +118,14 @@ public class OfflineTests
     {
         var user = new User("profile", "auth", "reset");
         user.SetPermission(PermissionKind.EnableMediaPlayback, true);
-        Assert.False(SeriesFavorites.Eligible(user));
+        Assert.False(ChannelFavorites.Eligible(user));
         user.SetPermission(PermissionKind.EnableContentDownloading, true);
-        Assert.True(SeriesFavorites.Eligible(user));
+        Assert.True(ChannelFavorites.Eligible(user));
         user.SetPermission(PermissionKind.IsDisabled, true);
-        Assert.False(SeriesFavorites.Eligible(user));
+        Assert.False(ChannelFavorites.Eligible(user));
         user.SetPermission(PermissionKind.IsDisabled, false);
         user.SetPermission(PermissionKind.EnableMediaPlayback, false);
-        Assert.False(SeriesFavorites.Eligible(user));
+        Assert.False(ChannelFavorites.Eligible(user));
     }
 
     private static HttpResponseMessage Mp4(string content)
@@ -298,6 +351,8 @@ public class OfflineTests
             Assert.Equal("Full", listing!.Overview);
             Assert.Equal("https://image.pbs.org/video-assets/file-name.png", listing.Image);
         }
-        Assert.Equal(available && scenario is not ("no-download" or "unknown-expiry"), listing?.Download is not null);
+        Assert.Equal(available && scenario != "no-download", listing?.Download is not null);
+        if (scenario == "unknown-expiry")
+            Assert.Equal(DateTimeOffset.MaxValue, listing!.Expires);
     }
 }

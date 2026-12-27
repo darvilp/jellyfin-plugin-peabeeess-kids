@@ -55,6 +55,18 @@ public sealed class CatalogTests
     }
 
     [Fact]
+    public void OnlyExplicitNullCanRepresentAnUndatedEpisode()
+    {
+        var missing = JsonSerializer.SerializeToNode(Row("1"))!.AsObject();
+        missing.Remove("expire_date");
+        var rows = Feed([missing, Row("2", expiry: ""), Row("3", expiry: "invalid"), Row("4")]);
+        var (id, listing) = Assert.Single(Catalog.ReadListings(rows, Series, Now));
+        Assert.Equal("4", id);
+        Assert.Equal("https://urs.pbs.org/redirect/file/p/pbs-kids/", listing.Download);
+        Assert.Equal(DateTimeOffset.MaxValue, listing.Expires);
+    }
+
+    [Fact]
     public async Task BatchesEligibleCandidatesAndKeepsDistinctEditionsAcrossSeasons()
     {
         var rows = Enumerable.Range(1, 21).Select(i => Row(i.ToString()))
@@ -85,6 +97,7 @@ public sealed class CatalogTests
         Assert.Equal("https://image.pbs.org/contentchannels/landscape.jpg", seasons[1].Metadata?.Poster);
         var episodes = seasons.SelectMany(s => s.Episodes).ToArray();
         Assert.Equal(19, episodes.Length);
+        Assert.All(episodes, episode => Assert.Equal(Now.AddHours(12), episode.Info!.Expires));
         Assert.Equal(19, episodes.DistinctBy(e => e.Id).Count());
         Assert.Contains(episodes, e => e.Id == "peabeeess-28");
         Assert.Equal(["5", "6"], seasons[1].Episodes.Where(e => e.Number == 1).Select(e => e.MediaId));

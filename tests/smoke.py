@@ -92,25 +92,28 @@ def tree(client, channel):
     for show in shows:
         assert show["Type"] == "Series"
         sid = result[show["Name"]] = show["Id"]
-        season, = client.items(f"/Shows/{sid}/Seasons")
-        assert season["Type"] == "Season" and season["IndexNumber"] == 1
-        season_id = result[show["Name"] + " S1"] = season["Id"]
-        # Metadata refresh links a newly created season to its series asynchronously.
-        def season_ready():
-            return client.api("/Items/" + season_id).get("SeriesId") == sid
+        seasons = client.items(f"/Shows/{sid}/Seasons")
+        expected = [1, 2] if show["Name"] == "Reef Rangers" else [1]
+        assert sorted(s["IndexNumber"] for s in seasons) == expected
+        for season in seasons:
+            assert season["Type"] == "Season"
+            season_id = result[show["Name"] + " S" + str(season["IndexNumber"])] = season["Id"]
+            # Metadata refresh links a newly created season to its series asynchronously.
+            def season_ready():
+                return client.api("/Items/" + season_id).get("SeriesId") == sid
 
-        wait_until(season_ready)
-        episodes = client.items(f"/Shows/{sid}/Episodes", seasonId=season_id)
-        if len(episodes) != 2:
-            print("Waiting for episodes of", show["Name"], "after initial count", len(episodes))
-            wait_until(lambda: len(client.items(f"/Shows/{sid}/Episodes", seasonId=season_id)) == 2)
+            wait_until(season_ready)
             episodes = client.items(f"/Shows/{sid}/Episodes", seasonId=season_id)
-        for episode in episodes:
-            assert episode["Type"] == "Episode" and episode["RunTimeTicks"] == 3_600_000_000
-            result[episode["Name"]] = episode["Id"]
-        wait_until(lambda: ids(client.items(f"/Channels/{channel}/Items", folderId=season_id)) == ids(episodes))
-        print(show["Name"], [e["Name"] for e in episodes])
-    assert len(set(result.values())) == len(result) == 9
+            if len(episodes) != 2:
+                print("Waiting for episodes of", show["Name"], "after initial count", len(episodes))
+                wait_until(lambda: len(client.items(f"/Shows/{sid}/Episodes", seasonId=season_id)) == 2)
+                episodes = client.items(f"/Shows/{sid}/Episodes", seasonId=season_id)
+            for episode in episodes:
+                assert episode["Type"] == "Episode" and episode["RunTimeTicks"] == 3_600_000_000
+                result[episode["Name"]] = episode["Id"]
+            wait_until(lambda: ids(client.items(f"/Channels/{channel}/Items", folderId=season_id)) == ids(episodes))
+            print(show["Name"], [e["Name"] for e in episodes])
+    assert len(set(result.values())) == len(result) == 12
     return result
 
 
@@ -225,7 +228,7 @@ def exercise(base, server, directory, web, manual, offline):
         from web import check_web
         check_web(base, passwords)
     catalog = tree(viewer, channel)
-    print("Channel, two series, seasons and four episodes indexed.")
+    print("Channel, two series, three seasons and six episodes indexed.")
     visibility(viewer, restricted, channel, catalog, control[0]["Id"])
     user_state(viewer, catalog, control)
 

@@ -5,7 +5,7 @@ from shutil import which
 
 from playwright.sync_api import sync_playwright
 
-from smoke import Client, docker, healthy, require_denied, source, tree, wait_until
+from smoke import Client, docker, healthy, ids, require_denied, source, tree, wait_until
 from web import open_card, sign_in
 
 
@@ -85,15 +85,16 @@ def check_storage(browser, base, passwords, admin, viewer, server):
     page.goto(base + "/web/#/dashboard/plugins")
     form = settings(page)
     maximum, reserve = form.locator("#kidsMaximum"), form.locator("#kidsReserve")
-    assert maximum.input_value() == "20480" and reserve.input_value() == "2048"
+    assert maximum.input_value() == "20" and reserve.input_value() == "2"
+    assert form.get_by_label("Maximum cache size (GB)").is_visible()
+    assert form.get_by_label("Minimum free space (GB)").is_visible()
     assert form.locator("#kidsCount").inner_text() == "0 downloaded episodes"
     require_denied(viewer, CONFIG)
     orbit = form.locator("input[value=orbit]")
-    orbit.check()
 
     def save(cap, floor, problem=None):
-        maximum.fill(str(cap))
-        reserve.fill(str(floor))
+        maximum.fill(str(cap / 1024))
+        reserve.fill(str(floor / 1024))
         before = sync_result(admin).get("EndTimeUtc")
         form.get_by_role("button", name="Save and sync").click()
         wait_until(lambda: sync_result(admin).get("EndTimeUtc") != before, 30)
@@ -107,6 +108,16 @@ def check_storage(browser, base, passwords, admin, viewer, server):
             form.locator("#kidsWarning").filter(has_text=problem).wait_for()
         return config["Downloads"]
 
+    save(0, 0)
+    assert maximum.input_value() == "0" and reserve.input_value() == "0"
+    save(8705, 511)
+    page.reload()
+    form.locator("button[type=submit]:enabled").wait_for()
+    assert (maximum.input_value(), reserve.input_value()) == ("8.501", "0.499")
+    check_sync(admin, lambda: form.get_by_role("button", name="Save and sync").click())
+    config = admin.api(CONFIG)
+    assert (config["MaximumCacheMiB"], config["MinimumFreeMiB"]) == (8705, 511)
+    orbit.check()
     assert save(1, 128, "Cache limit")["UsedBytes"] == 0
     assert save(32, 2147483647, "Free-space reserve")["UsedBytes"] == 0
     assert not docker("exec", server, "ls", ROOT)
@@ -134,6 +145,12 @@ def check_asl(browser, base, passwords, admin, viewer, server, catalog, saved):
     page.goto(base + "/web/#/dashboard/plugins")
     form = settings(page)
     assert form.get_by_role("radio", name="All", exact=True).is_checked()
+    # A season and an episode favorite are hidden in Only mode and must
+    # survive a second sync when Jellyfin detaches their user data.
+    season_fav = "/UserFavoriteItems/" + catalog["Reef Rangers S2"]
+    episode_fav = "/UserFavoriteItems/" + catalog["High Tide"]
+    check_sync(admin, lambda: viewer.api(season_fav, {}))
+    check_sync(admin, lambda: viewer.api(episode_fav, {}))
     form.locator("input[value=reef]").check()
 
     def switch(mode):
@@ -149,24 +166,46 @@ def check_asl(browser, base, passwords, admin, viewer, server, catalog, saved):
     assert [s["Name"] for s in viewer.items(parentId=catalog["tile"])] == ["Reef Rangers"]
     assert source(viewer, signed)[0]["Protocol"] == "File"
     require_denied(viewer, f"/Items/{standard}/PlaybackInfo", {})
-    switch("Only")  # Re-read favorites after Jellyfin detached the hidden series.
+    form.locator("input[value=reef]").uncheck()
+    switch("Only")  # Re-read favorites after Jellyfin detached all three hidden levels.
     stored = set(docker("exec", server, "ls", ROOT).splitlines())
-    assert saved <= stored and "peabeeess-reef-tide.mp4" not in stored, stored
+    assert saved <= stored
+    assert {f for f in stored - saved if f.endswith(".mp4")} == {
+        "peabeeess-reef-tide.mp4", "peabeeess-reef-cove.mp4", "peabeeess-reef-open.mp4"
+    }, stored
 
+    form.locator("input[value=reef]").check()
     switch("None")
     assert [e["Id"] for e in viewer.items(parentId=season)] == [standard]
     assert not viewer.items(recursive="true", searchTerm="Kelp Forest")
     assert source(viewer, standard)[0]["Protocol"] == "File"
     require_denied(viewer, f"/Items/{signed}/PlaybackInfo", {})
     require_denied(viewer, f"/Videos/{signed}/stream", static="true", mediaSourceId=signed)
-    assert len(docker("exec", server, "ls", ROOT).splitlines()) == len(saved) * 2
+    assert set(docker("exec", server, "ls", ROOT).splitlines()) == stored
 
     form.locator("input[value=reef]").uncheck()
     switch("All")
-    assert tree(viewer, catalog["tile"]) == catalog
-    assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
     page.close()
-    print("ASL modes filtered folders, search, playback and new downloads. Hidden favorite copies survived.")
+    expected = {catalog["High Tide"], catalog["Reef Rangers S2"]}
+    assert ids(viewer.items(recursive="true", filters="IsFavorite", includeItemTypes="Season,Episode")) == expected
+    assert tree(viewer, catalog["tile"]) == catalog
+    docker("restart", server)
+    healthy(base)
+    admin = Client(base).login("setup", passwords["setup"])
+    viewer = Client(base).login("viewer", passwords["viewer"])
+    options = admin.api(CONFIG)
+    check_sync(admin, lambda: admin.api(CONFIG, options))
+    for item in expected:
+        assert viewer.api("/Items/" + item)["UserData"]["IsFavorite"]
+    assert set(docker("exec", server, "ls", ROOT).splitlines()) == stored
+    check_sync(admin, lambda: viewer.api(season_fav, method="DELETE"))
+    assert {e["Title"] for e in admin.api(CONFIG)["Downloads"]["Episodes"]} == {
+        "High Tide", "Many Moons", "Counting Rings"
+    }
+    check_sync(admin, lambda: viewer.api(episode_fav, method="DELETE"))
+    assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
+    print("ASL modes filtered folders, search, playback and new downloads. Hidden favorites survived restart.")
+    return admin, viewer
 
 
 def check_favorites(browser, base, passwords, admin, viewer, server, catalog, saved):
@@ -177,13 +216,52 @@ def check_favorites(browser, base, passwords, admin, viewer, server, catalog, sa
     orbit = "/UserFavoriteItems/" + catalog["Orbit Workshop"]
     reef = "/UserFavoriteItems/" + catalog["Reef Rangers"]
     assert not admin.api(CONFIG)["FavoriteUserIds"]
-    # An unenrolled user's series and the viewer's episode must not trigger downloads.
+    tide = "/UserFavoriteItems/" + catalog["High Tide"]
+    season = "/UserFavoriteItems/" + catalog["Reef Rangers S1"]
+
+    def videos():
+        return {e["Title"] for e in admin.api(CONFIG)["Downloads"]["Episodes"]}
+
+    def original_file():
+        return docker("exec", server, "stat", "-c", "%i %Y", ROOT + "/peabeeess-reef-tide.mp4")
+
+    # Pre-existing hearts are picked up only for profiles selected by the admin.
     admin.api(orbit, {})
-    viewer.api("/UserFavoriteItems/" + catalog["High Tide"], {})
+    viewer.api(tide, {})
     check_sync(admin, lambda: configure(browser, base, passwords, False, enroll=True))
     assert not admin.api(CONFIG)["OfflineSeries"]
-    assert not docker("exec", server, "sh", "-c", f"test ! -d {ROOT} || ls {ROOT}")
+    assert videos() == {"High Tide"}
+    assert source(viewer, catalog["High Tide"])[0]["Protocol"] == "File"
+    assert source(viewer, catalog["Kelp Forest (ASL)"])[0]["Protocol"] == "Http"
     assert source(viewer, catalog["Many Moons"])[0]["Protocol"] == "Http"
+    check_sync(admin, lambda: viewer.api(tide, method="DELETE"))
+    assert not videos()
+
+    def heart_on(name):
+        page = sign_in(browser, base, "viewer", passwords)
+        page.goto(base + "/web/#/details?id=" + catalog[name])
+        check_sync(admin, page.locator("button.btnUserRating:visible").first.click)
+        assert viewer.api("/Items/" + catalog[name])["UserData"]["IsFavorite"]
+        page.close()
+
+    heart_on("High Tide")
+    assert videos() == {"High Tide"}
+    original = original_file()
+    heart_on("Reef Rangers S1")
+    first_season = {"High Tide", "Kelp Forest (ASL)"}
+    assert videos() == first_season
+    check_sync(admin, lambda: family.api(reef, {}))
+    assert videos() == first_season | {"Coral Cove", "Open Water"}
+    check_sync(admin, lambda: family.api(reef, method="DELETE"))
+    assert videos() == first_season
+    check_sync(admin, lambda: viewer.api(season, method="DELETE"))
+    assert videos() == {"High Tide"} and original_file() == original
+    check_sync(admin, lambda: family.api(tide, {}))
+    check_sync(admin, lambda: viewer.api(tide, method="DELETE"))
+    assert videos() == {"High Tide"} and original_file() == original
+    check_sync(admin, lambda: family.api(tide, method="DELETE"))
+    assert not videos()
+    print("Web episode and season hearts, series overlap, file reuse and last-request cleanup passed.")
 
     page = sign_in(browser, base, "viewer", passwords)
     open_card(page, "PBS KIDS")
@@ -194,7 +272,7 @@ def check_favorites(browser, base, passwords, admin, viewer, server, catalog, sa
     assert viewer.api("/Items/" + catalog["Orbit Workshop"])["UserData"]["IsFavorite"]
     assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
     assert source(viewer, catalog["Many Moons"])[0]["Protocol"] == "File"
-    print("Web series heart queued a download. Episode and unenrolled favorites ignored.")
+    print("Web series heart queued a download. Unenrolled favorites ignored.")
     check_sync(admin, lambda: family.api(orbit, {}))
     check_sync(admin, heart.click)
     assert not viewer.api("/Items/" + catalog["Orbit Workshop"])["UserData"]["IsFavorite"]
@@ -205,10 +283,13 @@ def check_favorites(browser, base, passwords, admin, viewer, server, catalog, sa
     options = admin.api(CONFIG)
     check_sync(admin, lambda: admin.api(CONFIG, {**options, "KeepAfterExpiry": True}))
     check_sync(admin, lambda: family.api(reef, {}))
-    assert len(docker("exec", server, "ls", ROOT).splitlines()) == len(saved) * 2
+    check_sync(admin, lambda: viewer.api(tide, {}))
+    assert len(videos()) == 6
     check_sync(admin, lambda: family.api(reef, method="DELETE"))
+    assert videos() == {"High Tide", "Many Moons", "Counting Rings"}
+    check_sync(admin, lambda: viewer.api(tide, method="DELETE"))
     assert set(docker("exec", server, "ls", ROOT).splitlines()) == saved
-    print("Last series heart removed only its own series despite a remaining episode favorite.")
+    print("Retention kept only requested episodes after the series heart was removed.")
     check_sync(admin, lambda: admin.api(CONFIG, options))
 
     settings = admin.api(CONFIG)
@@ -248,7 +329,7 @@ def check_offline(base, server, directory, passwords, channel):
         catalog = tree(viewer, channel)
         check_storage(browser, base, passwords, admin, viewer, server)
         check_favorites(browser, base, passwords, admin, viewer, server, catalog, saved)
-        check_asl(browser, base, passwords, admin, viewer, server, catalog, saved)
+        admin, viewer = check_asl(browser, base, passwords, admin, viewer, server, catalog, saved)
         assert source(viewer, catalog["Many Moons"])[0]["Path"].startswith(ROOT + "/")
         original = {f.name: sha256(f.read_bytes()).digest()
                     for f in (directory / "fixtures").glob("peabeeess-orbit-*.mp4")}

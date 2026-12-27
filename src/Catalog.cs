@@ -114,15 +114,15 @@ internal static partial class Catalog
                     || !Clear(row.GetProperty("drm")) || !IsRedirect(Text(row, "URI")))
                     continue;
 
-                // PBS uses an explicit null for some currently listed episodes. They can
-                // stream after revalidation but have no known offline availability window.
-                var expires = now.AddHours(12);
+                // A null date is distinct from a missing or malformed field. Recheck
+                // undated episodes against the current program feed on each sync.
+                var expires = DateTimeOffset.MaxValue;
                 if (end.ValueKind != JsonValueKind.Null &&
                     (end.ValueKind != JsonValueKind.String || !end.TryGetDateTimeOffset(out expires)))
                     continue;
                 var mp4 = Text(row, "mp4");
                 var listing = new Listing(title, seconds, expires, Image(row, "mezzanine", "video-assets"),
-                    Description(row), Text(row, "URI"), end.ValueKind != JsonValueKind.Null && IsRedirect(mp4) ? mp4 : null, series);
+                    Description(row), Text(row, "URI"), IsRedirect(mp4) ? mp4 : null, series);
                 if (listing.Available(now))
                     listings.Add(id, listing);
             }
